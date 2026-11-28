@@ -28,7 +28,7 @@ pub const LOCK_SUFFIX: &str = ".lock";
 
 /// The profile folder's name, under `~/Library/Application Support`. The app
 /// has its own copy in `brand.rs`, and a test there checks they agree.
-pub const PROFILE_FOLDER: &str = "Orbit Browser";
+pub const PROFILE_FOLDER: &str = "Rings";
 
 /// Puts the socket somewhere else, for tests and development. Both ends read
 /// it; a signed release of Orbit ignores it, as it does every `ORBIT_DEV_`
@@ -358,7 +358,7 @@ mod tests {
         let short = Some(PathBuf::from("/var/folders/ab/cdef/C"));
         assert_eq!(
             socket_for(&profile_in(Path::new("/Users/someone")), short),
-            PathBuf::from("/Users/someone/Library/Application Support/Orbit Browser/agent.sock")
+            PathBuf::from("/Users/someone/Library/Application Support/Rings/agent.sock")
         );
     }
 

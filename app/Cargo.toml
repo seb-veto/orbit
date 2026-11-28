@@ -15,8 +15,9 @@ path = "src/bin/helper.rs"
 
 [package.metadata.cef.bundle]
 helper_name = "orbit-browser_helper"
-identifier = "com.browsewithorbit.app"
-display-name = "Orbit Browser"
+# PLACEHOLDER: Seb picks the bundle identifier
+identifier = "com.example.rings-placeholder"
+display-name = "Rings"
 
 [dependencies]
 gpui-cef = { path = "../crates/gpui-cef" }
