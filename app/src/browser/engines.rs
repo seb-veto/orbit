@@ -216,7 +216,8 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_private() {
+        // The pane's page stays Chromium's, wherever it goes.
+        if self.is_private() || self.is_pane(tab_id) {
             return;
         }
         let (url, has) = {

@@ -567,17 +567,25 @@ impl BrowserWindow {
         )
     }
 
-    /// The strip for what the active page is waiting on, oldest first.
+    /// The strip for what the active page is waiting on, oldest first, or
+    /// else for what the right pane's page is, while the pane shows. Says
+    /// whether it is the pane's, which shows it in the pane.
     pub(super) fn render_page_requests(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let tab = self.active;
-        let oldest = self
-            .active_webview()
-            .and_then(|page| page.read(cx).page_requests().into_iter().next());
-        let request = tab.zip(oldest);
+    ) -> Option<(AnyElement, bool)> {
+        let oldest = |page: Option<gpui::Entity<gpui_cef::Webview>>, cx: &App| {
+            page.and_then(|page| page.read(cx).page_requests().into_iter().next())
+        };
+        let active = self.active.zip(oldest(self.active_webview(), cx));
+        let pane = self
+            .pane_shows()
+            .then(|| self.pane.as_ref().map(|pane| pane.tab.id))
+            .flatten()
+            .zip(oldest(self.pane_page(), cx));
+        let in_pane = active.is_none() && pane.is_some();
+        let request = active.or(pane);
         self.sync_shown_request(request.as_ref(), window, cx);
         let (tab, request) = request?;
         let strip = match &request {
@@ -598,13 +606,14 @@ impl BrowserWindow {
             PageRequest::Unresponsive { id } => self.render_unresponsive(tab, *id, cx),
         };
         let focus = self.page_ui.requests.shown.as_ref().map(|s| &s.focus);
-        Some(match focus.filter(|_| takes_keyboard(&request)) {
+        let strip = match focus.filter(|_| takes_keyboard(&request)) {
             Some(focus) => strip
                 .track_focus(focus)
                 .on_key_down(cx.listener(Self::on_strip_key))
                 .into_any_element(),
             None => strip.into_any_element(),
-        })
+        };
+        Some((strip, in_pane))
     }
 
     /// A dot on the row of a tab with a strip waiting to be seen.

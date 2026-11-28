@@ -80,7 +80,7 @@ pub(super) struct Calls {
 }
 
 impl Calls {
-    fn saw_prompt(&self, tab: u64, request: u64) {
+    pub(super) fn saw_prompt(&self, tab: u64, request: u64) {
         let mut seen = self.prompts_seen.borrow_mut();
         seen.entry((tab, request)).or_insert_with(Instant::now);
     }
@@ -464,7 +464,7 @@ impl BrowserWindow {
 
     /// One request: who asks for what, and Block / Allow, which call
     /// `answer` with the request's id. `compact` fits it in the call window.
-    fn render_request(
+    pub(super) fn render_request(
         request: &PermissionRequest,
         compact: bool,
         answer: impl Fn(u64, bool, &mut App) + Clone + 'static,
@@ -523,7 +523,13 @@ impl BrowserWindow {
         .into_any_element()
     }
 
-    fn answer_request(&mut self, tab_id: u64, request: u64, allow: bool, cx: &mut Context<Self>) {
+    pub(super) fn answer_request(
+        &mut self,
+        tab_id: u64,
+        request: u64,
+        allow: bool,
+        cx: &mut Context<Self>,
+    ) {
         let key = (tab_id, request);
         let seen = self.calls.prompts_seen.borrow().get(&key).copied();
         if allow && !allow_is_ready(seen, Instant::now()) {

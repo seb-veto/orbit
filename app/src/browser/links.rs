@@ -565,6 +565,10 @@ impl BrowserWindow {
 
     /// The profile a page of tab `id` is in.
     fn tab_profile(&self, id: u64) -> Option<String> {
+        // The pane's page, and so its popups, are in the main profile.
+        if self.is_pane(id) {
+            return None;
+        }
         self.all_tabs()
             .find(|tab| tab.id == id)
             .map_or(self.space().profile.clone(), |tab| tab.profile.clone())
@@ -652,7 +656,12 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let profile = self.tab_profile(tab_id);
+        // A link out of the pane opens on the left, as a tab of the space
+        // showing.
+        let profile = match self.is_pane(tab_id) {
+            true => self.space().profile.clone(),
+            false => self.tab_profile(tab_id),
+        };
         self.open_from(tab_id, profile, url, disposition, window, cx);
     }
 
@@ -667,7 +676,7 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         let from = self
-            .all_tabs()
+            .page_tabs()
             .find(|tab| tab.id == tab_id)
             .map(|tab| tab.url(cx))
             .unwrap_or_default();

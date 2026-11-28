@@ -300,7 +300,7 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         let page_url = self
-            .all_tabs()
+            .page_tabs()
             .find(|tab| tab.id == tab_id)
             .map(|tab| tab.url(cx))
             .unwrap_or_default();

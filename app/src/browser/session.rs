@@ -615,7 +615,7 @@ impl BrowserWindow {
     }
 
     /// Takes a tab out of its crashed state, on its way to loading something.
-    fn clear_crash(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn clear_crash(&mut self, id: u64, cx: &mut Context<Self>) {
         let showing = self.active == Some(id);
         let Some(tab) = self.tab_mut(id).filter(|tab| tab.crashed.is_some()) else {
             return;
@@ -645,6 +645,17 @@ impl BrowserWindow {
     pub(super) fn render_crash_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tab = self.active_tab()?;
         let (id, kind) = (tab.id, tab.crashed?);
+        Some(self.crash_card(id, kind, cx))
+    }
+
+    /// The card that stands in for tab `id`'s dead page, with a way to
+    /// reload it.
+    pub(super) fn crash_card(
+        &self,
+        id: u64,
+        kind: CrashKind,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let card = div()
             .size_full()
             .flex()
@@ -663,10 +674,14 @@ impl BrowserWindow {
                     .child(crash_message(kind)),
             )
             .child(
-                strip_button("crash-reload", "Reload", true)
-                    .on_click(cx.listener(move |this, _, _, cx| this.reload_crashed(id, cx))),
+                super::notice::button(
+                    ElementId::NamedInteger("crash-reload".into(), id),
+                    "Reload",
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.reload_crashed(id, cx))),
             );
-        Some(card.into_any_element())
+        card.into_any_element()
     }
 
     /// On the row of a tab whose page died: a warning, and a way to reload it

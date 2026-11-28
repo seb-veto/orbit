@@ -368,7 +368,7 @@ fn window_title(page_title: Option<&str>, private: bool) -> String {
 
 impl BrowserWindow {
     pub(super) fn page_of(&self, tab_id: u64) -> Option<gpui::Entity<Webview>> {
-        let tab = self.all_tabs().find(|tab| tab.id == tab_id)?;
+        let tab = self.page_tabs().find(|tab| tab.id == tab_id)?;
         tab.webview.clone()
     }
 
@@ -519,9 +519,9 @@ impl BrowserWindow {
         .on_action(
             cx.listener(|this, _: &ViewSource, window, cx| this.view_page_source(window, cx)),
         )
-        .on_action(
-            cx.listener(|this, _: &StopLoading, _, cx| this.with_page(cx, |page| page.stop())),
-        )
+        .on_action(cx.listener(|this, _: &StopLoading, window, cx| {
+            this.with_focused_page(window, cx, |page| page.stop())
+        }))
         .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| window.toggle_fullscreen()))
         .on_action(cx.listener(|_, _: &ZoomWindow, window, _| window.zoom_window()))
     }
@@ -529,7 +529,7 @@ impl BrowserWindow {
     /// The match count in the find bar, once there is something to count.
     pub(super) fn render_find_count(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.find.as_ref().filter(|find| !find.text.is_empty())?;
-        let result = self.active_webview()?.read(cx).find_result();
+        let result = self.find_page()?.read(cx).find_result();
         let text = find_count_text(result)?;
         Some(
             div()
