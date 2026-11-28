@@ -101,10 +101,16 @@ impl BrowserWindow {
         if !self.page_tabs().any(|tab| tab.id == tab_id) {
             return;
         }
-        // Nothing is said to or taken from the pane's page by script: what
-        // Orbit's page scripts send is for tabs.
-        if self.is_pane(tab_id) && matches!(event, WebviewEvent::Message(_)) {
-            return;
+        // Nothing is taken from the pane's page by script: what Orbit's page
+        // scripts send is for tabs. Its notification script is only told no,
+        // so that a request for permission there does not wait forever.
+        if self.is_pane(tab_id) {
+            if let WebviewEvent::Message(message) = event {
+                if let Some(page) = self.pane_page() {
+                    super::notifications::answer_pane_hello(&page, message, cx);
+                }
+                return;
+            }
         }
         match event {
             WebviewEvent::Message(message) => {

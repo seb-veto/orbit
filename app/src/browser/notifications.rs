@@ -147,6 +147,25 @@ fn say_hello(webview: &Entity<Webview>, origin: Option<&str>, answer: Option<boo
     webview.read(cx).eval(&reply_script(RECEIVER, &reply));
 }
 
+/// Whether a page's message is the notification script's hello.
+fn is_hello(message: &str) -> bool {
+    message
+        .strip_prefix(crate::notifications::PREFIX)
+        .and_then(parse)
+        .is_some_and(|(message, _)| message == Message::Hello)
+}
+
+/// The pane's page runs the notification script too, and its permission
+/// requests wait for the app's first answer. That answer is no; nothing else
+/// the pane's page sends is read.
+pub(super) fn answer_pane_hello(webview: &Entity<Webview>, message: &str, cx: &mut App) {
+    if !is_hello(message) {
+        return;
+    }
+    let origin = origin_of(&webview.read(cx).url());
+    say_hello(webview, origin.as_deref(), Some(false), cx);
+}
+
 /// See [`super::page_events::wants_a_tab`].
 pub(super) fn wants_a_tab(webview: &Entity<Webview>, text: &str, cx: &mut App) -> bool {
     let Some((message, token)) = parse(text) else {
@@ -403,5 +422,20 @@ mod tests {
         assert_eq!(private_answer(Some(true), None), None);
         assert_eq!(private_answer(None, Some(true)), Some(true));
         assert_eq!(private_answer(Some(false), Some(true)), Some(false));
+    }
+
+    #[test]
+    fn only_the_notification_scripts_hello_is_answered_in_the_pane() {
+        let prefix = crate::notifications::PREFIX;
+        assert!(is_hello(&format!(r#"{prefix}{{"kind":"hello"}}"#)));
+        assert!(!is_hello(&format!(r#"{prefix}{{"kind":"ask"}}"#)));
+        assert!(!is_hello(&format!(
+            r#"{prefix}{{"kind":"ready","token":"t"}}"#
+        )));
+        assert!(!is_hello(r#"{"kind":"hello"}"#));
+        assert!(!is_hello(&format!(
+            r#"{}{{"kind":"hello"}}"#,
+            super::super::share::PREFIX
+        )));
     }
 }

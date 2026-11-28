@@ -55,18 +55,16 @@ pub(super) struct Pane {
     /// The gap in hand: the pointer's x plus the width when it was taken,
     /// so the width is this less the pointer's x.
     pub(super) resizing: Option<f32>,
-    /// The pane's page or its address field has the keyboard, as of the
-    /// last render.
-    pub(super) focused: bool,
     /// The find bar is the pane's, not the tab's.
     pub(super) finding: bool,
     /// The widest the pane may be, as of the last render.
     room: f32,
     /// What the page was last told about being hidden.
     hidden: bool,
-    /// The address last saved, and the save waiting for the page to settle.
+    /// The address last saved, and the save waiting for the page to settle
+    /// with the address it waits on.
     saved_url: String,
-    saving: Option<Task<()>>,
+    saving: Option<(String, Task<()>)>,
     /// Where the pill was drawn over the page while the pane is closed, a
     /// frame ago: the page's hole follows it.
     pill: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -142,7 +140,6 @@ impl BrowserWindow {
             address: None,
             address_focus: address_focus.clone(),
             resizing: None,
-            focused: false,
             finding: false,
             room: PANE_MIN_WIDTH,
             hidden: !open,
@@ -181,8 +178,17 @@ impl BrowserWindow {
         if url == pane.saved_url || !crate::prefs::is_web_address(&url) {
             return;
         }
-        // A new address puts off the save that was waiting.
-        pane.saving = Some(cx.spawn(async move |this, cx| {
+        // A new address puts off the save that was waiting; the same address
+        // again leaves it be, or a busy page would never be saved.
+        if pane
+            .saving
+            .as_ref()
+            .is_some_and(|(waiting, _)| *waiting == url)
+        {
+            return;
+        }
+        let waiting = url.clone();
+        let save = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_URL_AFTER).await;
             this.update(cx, |this, cx| {
                 let Some(pane) = this.pane.as_mut() else {
@@ -201,7 +207,8 @@ impl BrowserWindow {
                 pane.saving = None;
             })
             .ok();
-        }));
+        });
+        pane.saving = Some((waiting, save));
     }
 
     /// The pill, the menu item, the command and the shortcut: the pane
@@ -230,8 +237,10 @@ impl BrowserWindow {
                 }
             }
         }
+        // Not while a page has the whole window: the pane stays hidden then.
+        let shown = self.pane.as_ref().is_some_and(|pane| !pane.hidden);
         match (open, self.pane_page()) {
-            (true, Some(page)) => window.focus(&page.focus_handle(cx), cx),
+            (true, Some(page)) if shown => window.focus(&page.focus_handle(cx), cx),
             // The keyboard does not stay with a page that is hidden.
             (false, _) if had_focus => self.focus_page(window, cx),
             _ => {}
@@ -305,12 +314,10 @@ impl BrowserWindow {
     /// while it should. Tabs and spaces never touch it; this is the one
     /// place that does. Runs on every render.
     pub(super) fn sync_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.pane_has_focus(window, cx);
         let page_fullscreen = self.is_page_fullscreen();
         let Some(pane) = self.pane.as_mut() else {
             return;
         };
-        pane.focused = focused;
         if pane.keys.is_empty() {
             pane.keys = window.keystroke_text_for(&TogglePane).into();
         }

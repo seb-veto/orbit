@@ -4942,14 +4942,19 @@ impl BrowserWindow {
         };
         // The right pane: the gap to drag and its column, beside the page.
         // With it there, the tab's find strip is over the tab's page alone.
-        let pane_strips: Vec<AnyElement> = [
-            self.render_pane_permission_prompt(cx),
-            pane_request,
-            pane_find,
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        // Only built while the pane shows: a prompt's Allow delay starts when
+        // its strip is first drawn.
+        let pane_strips: Vec<AnyElement> = match self.pane_shows() {
+            true => [
+                self.render_pane_permission_prompt(cx),
+                pane_request,
+                pane_find,
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            false => Vec::new(),
+        };
         let pane = self.render_pane(page_left, pane_strips, window, cx);
         let (find_strip, left_find_strip) = match pane.is_some() {
             true => (None, find_strip),
