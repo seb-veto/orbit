@@ -928,7 +928,12 @@ class Context:
         self.tabs_opened += 1
         url = self.site.url(tab_path("/target", name, self.tabs_opened))
         self.page_request("dev", "open", url=url)
-        return self.new_target(url)
+        target = self.new_target(url)
+        # It opens in the window in front. With the private window there, it
+        # is a private tab: a tab opened from it later would never be saved.
+        if target and self.notes.get("private_in_front"):
+            self.avoid.add(target["id"])
+        return target
 
     def gone(self, target_id, timeout=10):
         """Whether a page went away in time."""
@@ -972,6 +977,8 @@ class Context:
         come back asleep (app/src/restore.rs), so it is up once Orbit's own
         extension is."""
         self.finish_check()
+        # A private window never comes back.
+        self.notes.pop("private_in_front", None)
         self.avoid = set()
         self.core_id = None
         self.app.launch(free_port())
@@ -2253,8 +2260,10 @@ def check_private_window(ctx):
     target = wait_until(opened, 10, 0.25)
     if not target:
         raise Failed(f"New Private Window opened no page{ctx.said(mark)}")
-    # Not a tab for the checks after this: nothing in it is saved.
+    # Not a tab for the checks after this: nothing in it is saved. The window
+    # stays open and in front, so a tab opened without a click lands in it too.
     ctx.avoid.add(target["id"])
+    ctx.notes["private_in_front"] = True
     private = ctx.attach(target)
     url = ctx.site.url("/target?cookies=private")
     ctx.notes["private_url"] = url
