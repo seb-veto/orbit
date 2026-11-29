@@ -262,6 +262,7 @@ fn doing(method: &str) -> &'static str {
         "wait" => "Waiting for the page",
         "screenshot" => "Taking a picture of the page",
         "switch_space" => "Asking to change space",
+        "take_over" => "Taking over your window",
         _ => "Working",
     }
 }
@@ -319,6 +320,7 @@ pub fn does(method: &str) -> bool {
             | "wait"
             | "screenshot"
             | "switch_space"
+            | "take_over"
             | "release"
     )
 }
@@ -333,7 +335,10 @@ async fn run(
         "open" => open(connection, params, cx).await,
         "tabs" => tabs(connection, cx),
         "navigate" => navigate(connection, params, cx).await,
-        "close_tab" => close_tab(connection, params, cx),
+        "close_tab" => {
+            refuse_in_persons_window(connection, "close the person's tabs", cx)?;
+            close_tab(connection, params, cx)
+        }
         "snapshot" => snapshot(connection, params, cx).await,
         "read" => {
             let (tab, target) = page_of(connection, params, cx).await?;
@@ -358,11 +363,78 @@ async fn run(
         }
         "wait" => wait(connection, params, cx).await,
         "screenshot" => screenshot(connection, params, cx).await,
-        "switch_space" => switch_space(connection, params, cx).await,
-        // Nothing is taken over yet, so there is nothing to let go of.
-        "release" => Ok(json!({ "text": "Done." })),
+        "switch_space" => {
+            refuse_in_persons_window(connection, "change the person's space", cx)?;
+            switch_space(connection, params, cx).await
+        }
+        "take_over" => take_over(connection, params, cx),
+        "release" => {
+            let had = cx.update(|cx| super::has_taken_over(connection, cx));
+            cx.update(|cx| super::note_take_over(connection, None, cx));
+            Ok(json!({ "text": match had {
+                true => "Done. The person's window is theirs again.",
+                false => "Done.",
+            } }))
+        }
         _ => Err(Error::new(code::UNKNOWN_METHOD, "There is no such tool.")),
     }
+}
+
+// The person's window
+
+/// Refuses what an agent may do in its own window but not in the person's:
+/// close their tabs, move them to another space.
+fn refuse_in_persons_window(connection: u64, what: &str, cx: &mut AsyncApp) -> Result<(), Error> {
+    match cx.update(|cx| super::has_taken_over(connection, cx)) {
+        false => Ok(()),
+        true => Err(Error::new(
+            code::REFUSED,
+            format!("You can't {what} while you are in their window. Ask them to."),
+        )),
+    }
+}
+
+/// Lets an agent work in the person's window in front: their tabs, signed in
+/// as they are, the tab showing being the one its calls act on unless they
+/// name another. Only while Settings › Agents › Let agents use the tab I'm
+/// on is on, which stands for asking. The right pane is no tab of a space,
+/// so nothing can reach it from here.
+fn take_over(connection: u64, params: &Value, cx: &mut AsyncApp) -> Result<Value, Error> {
+    if !crate::settings::current().agents_take_over {
+        return Err(Error::new(
+            code::REFUSED,
+            format!(
+                "The person hasn't let agents use their tab. They can turn it on in {} \
+                 Settings › Agents › Let agents use the tab I'm on. Until then, use a window \
+                 of your own with `open`.",
+                crate::brand::SHORT_NAME
+            ),
+        ));
+    }
+    if params.get("space").and_then(Value::as_str).is_some() {
+        return Err(Error::new(
+            code::NOT_YET,
+            "Only the window in front can be taken over so far. Leave `space` out.",
+        ));
+    }
+    let front = cx
+        .update(|cx| crate::browser::frontmost_window(cx))
+        .ok_or_else(|| Error::new(code::FAILED, "The person has no window open."))?;
+    cx.update(|cx| super::note_take_over(connection, Some(front), cx));
+    let listed = tabs(connection, cx)?;
+    let text = listed
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    Ok(json!({
+        "text": format!(
+            "You are in the person's window, signed in as they are. Your calls act on the tab \
+             showing unless you name another; take a `snapshot` first. Do only what they \
+             asked, and call `release` when you are done.\n{text}"
+        ),
+        "tabs": listed.get("tabs").cloned().unwrap_or(Value::Null),
+    }))
 }
 
 // The window
@@ -387,6 +459,9 @@ fn window_or_new(connection: u64, cx: &mut App) -> Result<WindowHandle<BrowserWi
     if let Some(window) = window_of(connection, cx) {
         return Ok(window);
     }
+    // The person closed the window it had taken over: it goes back to a
+    // window of its own.
+    super::note_take_over(connection, None, cx);
     let name = cx
         .global::<Agents>()
         .agents

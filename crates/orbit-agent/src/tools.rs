@@ -89,7 +89,7 @@ Orbit is the person's web browser. These tools let you use it.
 - The loop: `snapshot` gives the page as a list of elements with refs such as e12. Act on a ref with `click`, `type`, `select`, `hover` or `scroll`, then take a new `snapshot` to see what changed. Refs from before a page changed answer `stale_ref`.
 - `read` gives a page's text, for reading rather than acting. `screenshot` shows how it looks.
 - You start in the Agents space, which is signed in nowhere. `spaces` lists the person's other spaces that you may use; `switch_space` moves your window into one, signed in as the person is there. A space marked `ask` asks the person first.
-- `take_over` asks to use one of the person's own windows. Only use it when they want you to. Call `release` when you are done with it, and when your task is finished.
+- `take_over` uses the person's own window in front, where they are signed in, if they have let agents use their tab in Orbit's settings. Then your calls act on the tab showing in it, unless you name another; you can't close their tabs or change their space. Only use it when they want you to. Call `release` when you are done with it, and when your task is finished.
 - Orbit leaves password and card fields out of snapshots. Don't ask the person for passwords; ask them to sign in themselves in your window.";
 
 /// Every tool, in the order MCP lists them.
@@ -327,7 +327,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "take_over",
         title: "Use one of the person's windows",
-        description: "Asks the person to let you use one of their own windows: the one in front, or the one showing a space. Only when they want you to. Answers with its tabs once they allow it.",
+        description: "Uses the person's own window in front, signed in as they are, if they have let agents use their tab in Settings. Your calls then act on the tab showing in it. Only when they want you to. Answers with its tabs.",
         input: || {
             object(
                 json!({

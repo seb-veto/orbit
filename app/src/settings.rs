@@ -35,7 +35,7 @@ const CUSTOM_ENGINE: &str = "custom";
 /// alone: an imported file never turns one on ([`Settings::keep_experimental`]).
 /// Only the tests read it, to hold `keep_experimental` to the list.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const EXPERIMENTAL: &[&str] = &["agents"];
+pub const EXPERIMENTAL: &[&str] = &["agents", "agents_take_over"];
 /// The schema version of `settings.json` this build writes. See
 /// [`crate::prefs::write_versioned`] for a file from a newer one.
 const VERSION: u64 = 1;
@@ -67,6 +67,10 @@ pub struct Settings {
     /// agent socket (see `crate::agent`). Off until the person turns it on,
     /// under Settings › Experimental (see [`EXPERIMENTAL`]).
     pub agents: bool,
+    /// Whether an agent may use the tab showing in the person's window in
+    /// front, signed in as they are, with `take_over`. Only while `agents`
+    /// is on too. Off until the person turns it on in Settings › Agents.
+    pub agents_take_over: bool,
     /// Sites whose links from other apps open in a space of their own.
     pub link_routes: Vec<LinkRoute>,
     /// The welcome page has been shown.
@@ -98,6 +102,7 @@ impl Default for Settings {
             tab_sleep_minutes: Some(DEFAULT_TAB_SLEEP),
             float_videos: true,
             agents: false,
+            agents_take_over: false,
             link_routes: Vec::new(),
             onboarded: false,
             app_icon: crate::app_icon::DEFAULT.into(),
@@ -213,6 +218,7 @@ impl Settings {
         }
         settings.float_videos = boolean("float_videos", settings.float_videos);
         settings.agents = boolean("agents", settings.agents);
+        settings.agents_take_over = boolean("agents_take_over", settings.agents_take_over);
         if let Some(routes) = routes_from(&value["link_routes"]) {
             settings.link_routes = routes;
         }
@@ -250,6 +256,7 @@ impl Settings {
             "tab_sleep_minutes": self.tab_sleep_minutes,
             "float_videos": self.float_videos,
             "agents": self.agents,
+            "agents_take_over": self.agents_take_over,
             "link_routes": routes_json(&self.link_routes),
             "onboarded": self.onboarded,
             "app_icon": self.app_icon,
@@ -311,6 +318,7 @@ impl Settings {
             }
             "float_videos" => next.float_videos = flag()?,
             "agents" => next.agents = flag()?,
+            "agents_take_over" => next.agents_take_over = flag()?,
             "usage_counts" => next.usage_counts = Some(flag()?),
             "app_icon" => {
                 let icon = value.as_str().and_then(crate::app_icon::find);
@@ -331,6 +339,7 @@ impl Settings {
     pub fn keep_experimental(&mut self, here: &Settings) {
         // One line for each of `EXPERIMENTAL`.
         self.agents = here.agents;
+        self.agents_take_over = here.agents_take_over;
     }
 
     /// The engine searches go to.
@@ -469,6 +478,7 @@ mod tests {
             tab_sleep_minutes: Some(60),
             float_videos: false,
             agents: true,
+            agents_take_over: true,
             link_routes: vec![LinkRoute {
                 site: "github.com/acme".into(),
                 space: 1_730_000_000_000,

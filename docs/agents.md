@@ -65,7 +65,15 @@ tried there (see [Tried on a Mac](#tried-on-a-mac)):
     open a space for good. A space with no level answers as if there were
     no such space.
 
-  `take_over` answers `not_yet`.
+  `take_over` (Rings 02.02) gives the agent the person's window in front,
+  while Settings › Agents › Let agents use the tab I'm on is on (off by
+  default, this Mac's alone like the Agents switch). The switch stands for
+  the prompt this plan describes, which is not built yet. In that window the
+  tools act on the tab showing unless the call names another; `close_tab`
+  and `switch_space` are refused; the right pane is no tab of a space, so
+  it can't be reached. Every call looks at the switch again, and turning it
+  off takes the window back at once. `release` lets go. There is no Take
+  over strip or cursor in the person's window yet: what changes is the page.
 
   - **what the person sees of it:** a window in a space with no color of
     its own. A strip on the window's glass has, after the window's own
