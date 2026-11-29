@@ -2,8 +2,9 @@
 //!
 //! There are two palettes, light and dark, and the window follows the
 //! system's appearance between them. Each is built mostly from white or black
-//! at some opacity, so the blurred desktop and the space's color behind the
-//! window tint the whole UI.
+//! at some opacity, laid over the space's color, so that color tints the
+//! whole UI. The window itself is solid: nothing behind it, not the desktop
+//! and not another window, shows through.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,16 +15,12 @@ use gpui::{
 
 /// Every color the UI draws with, as RGBA.
 pub struct Palette {
-    /// The opacity of the window's tint at its top and bottom: dense enough
-    /// that text stays readable over any desktop, with just enough
-    /// translucency that the blur still shows color from behind.
-    pub tint_top_alpha: u32,
-    pub tint_bottom_alpha: u32,
     pub glass: u32,
     pub glass_hover: u32,
     pub glass_active: u32,
-    /// Glass laid over the page rather than the desktop. The page is not
-    /// blurred, so this has to be mostly opaque to stay legible.
+    /// Glass laid over the page rather than over the window's tint: a panel,
+    /// a card, a little window. Solid, like the window: a page, or a window
+    /// behind, showing through one reads as clutter under what is on it.
     pub glass_over_page: u32,
     /// A menu's own ground. Solid: a menu opens over tabs and icons, and
     /// what shows through one reads as clutter between its rows.
@@ -48,12 +45,10 @@ pub struct Palette {
 }
 
 pub const DARK: Palette = Palette {
-    tint_top_alpha: 0xd9,
-    tint_bottom_alpha: 0xeb,
     glass: 0xffffff0f,
     glass_hover: 0xffffff1a,
     glass_active: 0xffffff24,
-    glass_over_page: 0x242424e8,
+    glass_over_page: 0x242424ff,
     menu: 0x272727ff,
     stroke: 0xffffff17,
     highlight: 0xffffff21,
@@ -72,12 +67,10 @@ pub const DARK: Palette = Palette {
 /// Arc's light look: the active tab is a bright white pill on the tinted
 /// glass, and text is near black.
 pub const LIGHT: Palette = Palette {
-    tint_top_alpha: 0xc2,
-    tint_bottom_alpha: 0xd6,
     glass: 0xffffff73,
     glass_hover: 0xffffff8c,
     glass_active: 0xffffffc7,
-    glass_over_page: 0xf8f8f8f0,
+    glass_over_page: 0xf8f8f8ff,
     menu: 0xfbfbfbff,
     stroke: 0x0000000f,
     highlight: 0xffffffb3,
@@ -303,7 +296,6 @@ fn backdrop_glow(theme: &SpaceTheme, width: f32, height: f32) -> (u32, u32, f32,
 /// theme's first two colors, a soft glow (lighter for one color, the third
 /// color for three), and a fine grain over it all. `size` is the window's.
 pub fn space_backdrop(theme: &SpaceTheme, size: gpui::Size<gpui::Pixels>) -> Div {
-    let p = colors();
     let (top, bottom) = theme.tint();
     let (width, height) = (f32::from(size.width), f32::from(size.height));
     let glow = |rgb: u32, alpha: u32, x: f32, y: f32, radius: f32| {
@@ -331,8 +323,9 @@ pub fn space_backdrop(theme: &SpaceTheme, size: gpui::Size<gpui::Pixels>) -> Div
         .overflow_hidden()
         .bg(gpui::linear_gradient(
             150.,
-            gpui::linear_color_stop(rgba(top << 8 | p.tint_top_alpha), 0.),
-            gpui::linear_color_stop(rgba(bottom << 8 | p.tint_bottom_alpha), 1.),
+            // Solid at both ends: the window is opaque, and this is its ground.
+            gpui::linear_color_stop(rgba(top << 8 | 0xff), 0.),
+            gpui::linear_color_stop(rgba(bottom << 8 | 0xff), 1.),
         ))
         .child(glow)
         // Without the grain a little of it stays, too faint to see as grain:

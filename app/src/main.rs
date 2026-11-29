@@ -1,9 +1,9 @@
 //! The browser: Chromium with a gpui shell. Its name is in `brand.rs`.
 //!
-//! The window is a sheet of glass. macOS blurs the desktop behind it, and the
-//! sidebar sits directly on that blur. The page is a rounded card floating
-//! next to it. CEF renders the page off-screen, so gpui can clip it, shadow
-//! it, and draw on top of it like any other element.
+//! The window is solid, tinted in its space's colors, and the sidebar sits
+//! directly on that tint. The page is a rounded card floating next to it.
+//! CEF renders the page off-screen, so gpui can clip it, shadow it, and draw
+//! on top of it like any other element.
 
 mod actions;
 mod agent;
@@ -73,8 +73,13 @@ impl Global for Engine {}
 /// a caller could tell the user.
 fn open_window(start: WindowStart, cx: &mut App) -> Option<WindowHandle<BrowserWindow>> {
     let options = window_options(&start, cx);
+    let ground = first_theme(&start).tint().0;
     let opened = cx.open_window(options, |window, cx| {
         window.on_window_should_close(cx, ask_before_closing_the_last);
+        // Bare, the window is black until it has drawn itself: covered in
+        // its space's color until then, as `open_ahead` covers the first.
+        window_chrome::set_ground(window, Some(ground));
+        window.on_next_frame(|window, _| window_chrome::set_ground(window, None));
         cx.new(|cx| BrowserWindow::new(start, window, cx))
     });
     match opened {
@@ -190,7 +195,9 @@ fn window_options(start: &WindowStart, cx: &App) -> WindowOptions {
                 px(style::TRAFFIC_LIGHTS_ORIGIN.1),
             )),
         }),
-        window_background: WindowBackgroundAppearance::Blurred,
+        // Solid: a see-through window shows the window behind it, which is
+        // in the way of working in this one.
+        window_background: WindowBackgroundAppearance::Opaque,
         // Below this the sidebar and the page no longer both fit.
         window_min_size: Some(size(px(720.), px(480.))),
         ..Default::default()
@@ -214,8 +221,8 @@ fn first_theme(start: &WindowStart) -> style::SpaceTheme {
 /// A window where `start`'s window will be, with nothing in it yet, covered
 /// in its space's color. The color is a cover over the window and not
 /// something drawn in it: the window is on the screen before anything has
-/// been drawn, and bare, it is light glass, which under a dark browser shows
-/// as a flash. See [`launch`].
+/// been drawn, and bare, it is black, which in a light browser shows as a
+/// flash. See [`launch`].
 fn open_ahead(start: &WindowStart, cx: &mut App) -> Option<WindowHandle<BrowserWindow>> {
     let options = window_options(start, cx);
     let theme = first_theme(start);
