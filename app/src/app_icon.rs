@@ -35,6 +35,7 @@ macro_rules! icons {
 
 /// Every icon, the bundle's own first.
 pub const ICONS: &[AppIcon] = icons![
+    ("rings", "Rings"),
     ("mono", "Mono"),
     ("pixel-color", "Pixel Color"),
     ("cyber", "Cyber"),
