@@ -1,10 +1,10 @@
 //! Reporting a crash, when the user chooses to after the next launch.
 //!
-//! Nothing is sent by itself. Report opens a new mail to us in the user's
-//! mail app with the crash report attached, so they see all of it before it
-//! goes, and can say what they were doing. Without Mail set up, a `mailto:`
-//! link opens whatever handles mail, and the report is shown in the Finder
-//! to attach by hand.
+//! Nothing is sent by itself. Report opens a new issue on the browser's own
+//! repository, filled in with what crashed and on what system, and shows the
+//! crash report in the Finder to drag into it. The person reads all of it,
+//! can say what they were doing, and files it, or not, with Submit. The
+//! repository is public, so no address of anyone's is written here.
 
 use std::path::Path;
 
@@ -12,8 +12,11 @@ use gpui::App;
 
 use crate::brand;
 
-/// Where reports go.
+/// Where feedback mail goes (`crate::feedback`).
 pub const ADDRESS: &str = "hello@browsewithorbit.com";
+
+/// Where crash reports go: a new issue on the browser's own repository.
+pub const NEW_ISSUE: &str = "https://github.com/seb-veto/orbit/issues/new";
 
 fn subject() -> String {
     format!(
@@ -23,29 +26,54 @@ fn subject() -> String {
     )
 }
 
-fn body(system: &str, attached: bool) -> String {
-    let attachment = if attached {
-        "The crash report is attached."
-    } else {
-        "There was no crash report to attach."
+/// What crashed, from the head of a crash report: its thread, where and
+/// why. The backtrace stays in the file.
+fn summary(report: &str) -> String {
+    report
+        .lines()
+        .take(8)
+        .filter(|line| {
+            ["Thread:", "Location:", "Message:"]
+                .iter()
+                .any(|label| line.starts_with(label))
+        })
+        .map(|line| line.chars().take(300).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn body(system: &str, summary: Option<&str>) -> String {
+    let report = match summary {
+        Some(summary) => format!(
+            "{summary}\n\nThe whole crash report is showing in the Finder: drag it into this box \
+             to attach it."
+        ),
+        None => "There was no crash report to attach.".to_string(),
     };
     format!(
         "What were you doing when it happened? (Optional)\n\n\n\n\
-         ---\n{attachment}\n{} {}\n{system}\n",
+         ---\n{report}\n\n{} {}\n{system}\n",
         brand::SHORT_NAME,
         env!("CARGO_PKG_VERSION"),
     )
 }
 
-/// Starts a report, with `report` attached if there is one.
+/// The new-issue page with its title and body filled in.
+fn issue_link(title: &str, body: &str) -> String {
+    format!(
+        "{NEW_ISSUE}?title={}&body={}",
+        percent_encode(title),
+        percent_encode(body)
+    )
+}
+
+/// Starts a report about the crash in `report`, if there is one.
 pub fn compose(report: Option<&Path>, cx: &App) {
     let system = platform::system_description();
-    let body = body(&system, report.is_some());
-    if platform::compose_in_mail(ADDRESS, &subject(), &body, report) {
-        return;
-    }
-    log::info!("no mail compose service, falling back to mailto");
-    cx.open_url(&mailto(ADDRESS, &subject(), &body));
+    let summary = report
+        .and_then(|report| std::fs::read_to_string(report).ok())
+        .map(|text| summary(&text));
+    cx.open_url(&issue_link(&subject(), &body(&system, summary.as_deref())));
     if let Some(report) = report {
         cx.reveal_path(report);
     }
@@ -217,11 +245,29 @@ mod tests {
     }
 
     #[test]
-    fn the_body_says_whether_anything_is_attached_and_what_ran() {
-        let with = body("macOS 15.1, arm64", true);
-        assert!(with.contains("attached"));
+    fn the_body_says_what_crashed_and_what_ran() {
+        let report = "Rings 0.1.2 panicked\nTime: 20261129-042000 UTC\nThread: main\n\
+                      Location: element.rs:495:18\nMessage: must call prepaint before paint\n\n\
+                      Backtrace:\n   0: secret frames";
+        let summary = summary(report);
+        assert_eq!(
+            summary,
+            "Thread: main\nLocation: element.rs:495:18\nMessage: must call prepaint before paint"
+        );
+        let with = body("macOS 15.1, arm64", Some(&summary));
+        assert!(with.contains("prepaint"));
+        assert!(with.contains("Finder"));
+        assert!(!with.contains("secret frames"));
         assert!(with.contains(env!("CARGO_PKG_VERSION")));
         assert!(with.contains("macOS 15.1, arm64"));
-        assert!(body("macOS", false).contains("no crash report"));
+        assert!(body("macOS", None).contains("no crash report"));
+    }
+
+    #[test]
+    fn a_report_is_a_new_issue_with_no_address_in_it() {
+        let link = issue_link("Rings crash", "a & b");
+        assert!(link.starts_with("https://github.com/seb-veto/orbit/issues/new?title="));
+        assert!(link.ends_with("&body=a%20%26%20b"));
+        assert!(!link.contains('@'));
     }
 }
