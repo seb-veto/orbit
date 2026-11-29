@@ -146,8 +146,10 @@ shortcuts![
     ("cmd-l", FocusAddressBar),
     ("cmd-s", ToggleSidebar),
     ("ctrl-shift-s", ToggleSplitView),
-    // Rings: the right pane
+    // Rings: the right pane. Cmd-J is the one the menus show, as the last
+    // bound; Cmd-Shift-L still works for those used to it.
     ("cmd-shift-l", TogglePane),
+    ("cmd-j", TogglePane),
     ("cmd-shift-k", ClearUnpinnedTabs),
     // Arc: quick navigation
     ("cmd-1", ActivateTab1),

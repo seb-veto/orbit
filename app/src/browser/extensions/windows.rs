@@ -47,6 +47,16 @@ pub(in crate::browser) struct SidePanel {
     _events: Subscription,
 }
 
+/// Brings a window's right rail out once the hub is done: the window reads
+/// the hub as it does, which it cannot while the hub is being changed.
+fn show_rail_later<T: 'static>(handle: WindowHandle<BrowserWindow>, cx: &mut Context<T>) {
+    cx.defer(move |cx| {
+        handle
+            .update(cx, |this, window, cx| this.show_rail(window, cx))
+            .ok();
+    });
+}
+
 /// Where a new window goes. What an extension asks for holds as long as it is
 /// on some screen: it does not get to place a window where nobody can see it.
 fn window_placement(
@@ -607,6 +617,7 @@ impl Hub {
         let url = format!("chrome-extension://{extension}/{page}");
         if let Some(panel) = self.panels.get(&window_id) {
             if panel.extension == extension && panel.page.read(cx).url() == url {
+                show_rail_later(handle, cx);
                 return Ok(());
             }
         }
@@ -646,6 +657,8 @@ impl Hub {
             json!([{ "path": page, "windowId": window_id }]),
             cx,
         );
+        // The panel lives in the right rail, so the rail comes out for it.
+        show_rail_later(handle, cx);
         cx.notify();
         Ok(())
     }
@@ -675,15 +688,20 @@ impl Hub {
     }
 
     /// The toolbar's way in: a press opens the panel, and closes it again.
+    /// A panel put away with the right rail comes back out instead.
     pub(super) fn toggle_panel(&mut self, extension: &str, cx: &mut Context<Self>) {
-        let focused = self.focused_window(cx).map(|(id, _)| id);
-        let open = focused.filter(|id| {
+        let open = self.focused_window(cx).filter(|(id, _)| {
             self.panels
                 .get(id)
                 .is_some_and(|panel| panel.extension == extension)
         });
-        if let Some(window) = open {
-            self.close_panel(window, cx);
+        if let Some((window, handle)) = open {
+            let shown = handle.read(cx).map_or(true, |this| this.rail_shows());
+            if shown {
+                self.close_panel(window, cx);
+            } else {
+                show_rail_later(handle, cx);
+            }
         } else if let Err(error) = self.open_panel(extension, &Value::Null, cx) {
             log::warn!("could not open a side panel: {error}");
         }
@@ -857,12 +875,56 @@ impl Render for ExtensionWindow {
 }
 
 impl BrowserWindow {
-    /// The extension panel of this window, right of the page.
+    /// The hub that keeps this window's extension panel, and the window's
+    /// id there.
+    fn panel_hub(&self, window: &Window, cx: &App) -> Option<(Entity<Hub>, i64)> {
+        let hub = self.space_hub(cx)?;
+        let handle = window.window_handle().downcast::<BrowserWindow>()?;
+        let (window_id, _) = *hub
+            .read(cx)
+            .windows
+            .iter()
+            .find(|(_, known)| *known == handle)?;
+        Some((hub, window_id))
+    }
+
+    /// The extension panel open in this window, by its extension's name, and
+    /// its page. A window with a right pane shows it in the rail, in place of
+    /// the pane's page; see `render_pane`.
+    pub(in crate::browser) fn rail_panel(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(SharedString, Entity<Webview>)> {
+        let (hub, window_id) = self.panel_hub(window, cx)?;
+        let hub = hub.read(cx);
+        let panel = hub.panels.get(&window_id)?;
+        let name = hub
+            .extension(&panel.extension)
+            .map(|extension| extension.info.name.clone())
+            .unwrap_or_default();
+        Some((SharedString::from(name), panel.page.clone()))
+    }
+
+    /// Closes this window's extension panel, and the rail goes back to the
+    /// pane's page. Later: the hub tells the window, which may be in hand.
+    pub(in crate::browser) fn close_rail_panel(&self, window: &Window, cx: &mut App) {
+        if let Some((hub, window_id)) = self.panel_hub(window, cx) {
+            cx.defer(move |cx| hub.update(cx, |hub, cx| hub.close_panel(window_id, cx)));
+        }
+    }
+
+    /// The extension panel of this window, right of the page, as a column of
+    /// its own. Only for a window with no right pane: the others show it in
+    /// the rail.
     pub(in crate::browser) fn render_extension_panel(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if self.pane.is_some() {
+            return None;
+        }
         let hub_entity = self.space_hub(cx)?;
         let hub = hub_entity.read(cx);
         let handle = window.window_handle().downcast::<BrowserWindow>()?;

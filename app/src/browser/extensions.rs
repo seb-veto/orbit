@@ -1515,6 +1515,8 @@ impl Hub {
         cx: &mut Context<Self>,
     ) -> Result<Outcome, String> {
         let url = match properties["url"].as_str() {
+            // Chrome's new tab page is the browser's own start page here.
+            Some(url) if access::is_new_tab_page(url) => super::home_url(),
             Some(url) => access::resolve_url(extension, url)?,
             None => super::home_url(),
         };
@@ -1587,7 +1589,13 @@ impl Hub {
     ) -> Result<Value, String> {
         let url = properties["url"]
             .as_str()
-            .map(|url| access::resolve_url(extension, url))
+            .map(|url| {
+                if access::is_new_tab_page(url) {
+                    Ok(super::home_url())
+                } else {
+                    access::resolve_url(extension, url)
+                }
+            })
             .transpose()?;
         if let Some(window) = self.page_window_with_tab(id, cx) {
             return self.update_page_window_tab(window, url, extension, cx);

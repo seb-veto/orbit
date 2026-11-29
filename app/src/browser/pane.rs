@@ -16,7 +16,7 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    canvas, div, prelude::*, px, rgba, AnyElement, Bounds, Context, CursorStyle, Entity,
+    canvas, div, prelude::*, px, rgba, AnyElement, Bounds, Context, CursorStyle, Entity, EntityId,
     FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role, SharedString,
     Stateful, Task, Window,
 };
@@ -61,6 +61,9 @@ pub(super) struct Pane {
     room: f32,
     /// What the page was last told about being hidden.
     hidden: bool,
+    /// What the extension panel in the rail was last told about being
+    /// hidden, and which panel's page that was.
+    panel_hidden: Option<(EntityId, bool)>,
     /// The address last saved, and the save waiting for the page to settle
     /// with the address it waits on.
     saved_url: String,
@@ -103,9 +106,10 @@ pub(super) fn page_put_away(
 }
 
 /// Whether the pane's page is hidden: closed, behind a page that has the
-/// whole window, or dead and covered by its card.
-pub(super) fn pane_hidden(open: bool, page_fullscreen: bool, crashed: bool) -> bool {
-    !open || page_fullscreen || crashed
+/// whole window, dead and covered by its card, or covered by an extension's
+/// panel, which the rail shows in its place.
+pub(super) fn pane_hidden(open: bool, page_fullscreen: bool, crashed: bool, covered: bool) -> bool {
+    !open || page_fullscreen || crashed || covered
 }
 
 impl BrowserWindow {
@@ -148,6 +152,7 @@ impl BrowserWindow {
             finding: false,
             room: PANE_MIN_WIDTH,
             hidden: !open,
+            panel_hidden: None,
             saved_url: url.clone(),
             saving: None,
             pill: Rc::default(),
@@ -221,7 +226,12 @@ impl BrowserWindow {
     /// comes out or goes away. Away, its page is hidden, not closed, so
     /// whatever was half typed in it is still there.
     pub(super) fn toggle_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let had_focus = self.pane_has_focus(window, cx);
+        // An extension's panel in the rail goes and comes with it.
+        let panel = self.rail_panel(window, cx).map(|(_, page)| page);
+        let had_focus = self.pane_has_focus(window, cx)
+            || panel
+                .as_ref()
+                .is_some_and(|page| page.focus_handle(cx).contains_focused(window, cx));
         let Some(pane) = self.pane.as_mut() else {
             return;
         };
@@ -235,23 +245,46 @@ impl BrowserWindow {
         // Shown or hidden now, so that the keyboard can go to it.
         let page_fullscreen = self.is_page_fullscreen();
         if let Some(pane) = self.pane.as_mut() {
-            let hidden = pane_hidden(open, page_fullscreen, pane.tab.crashed.is_some());
+            let crashed = pane.tab.crashed.is_some();
+            let hidden = pane_hidden(open, page_fullscreen, crashed, panel.is_some());
             if hidden != pane.hidden {
                 pane.hidden = hidden;
                 if let Some(page) = &pane.tab.webview {
                     page.read(cx).set_hidden(hidden);
                 }
             }
+            if let Some(page) = &panel {
+                let hidden = pane_hidden(open, page_fullscreen, false, false);
+                pane.panel_hidden = Some((page.entity_id(), hidden));
+                page.read(cx).set_hidden(hidden);
+            }
         }
-        // Not while a page has the whole window: the pane stays hidden then.
-        let shown = self.pane.as_ref().is_some_and(|pane| !pane.hidden);
-        match (open, self.pane_page()) {
+        // Not while a page has the whole window: the rail stays hidden then.
+        let shown = match &panel {
+            Some(_) => open && !page_fullscreen,
+            None => self.pane.as_ref().is_some_and(|pane| !pane.hidden),
+        };
+        match (open, panel.or_else(|| self.pane_page())) {
             (true, Some(page)) if shown => window.focus(&page.focus_handle(cx), cx),
             // The keyboard does not stay with a page that is hidden.
             (false, _) if had_focus => self.focus_page(window, cx),
             _ => {}
         }
         cx.notify();
+    }
+
+    /// Whether the right rail is out: the pane's column, or the extension
+    /// panel's own column in a window with no pane, which is always out.
+    pub(in crate::browser) fn rail_shows(&self) -> bool {
+        self.pane.is_none() || self.pane_shows()
+    }
+
+    /// Brings the right rail out if it is put away: an extension asked for
+    /// its panel, which lives there.
+    pub(in crate::browser) fn show_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pane.as_ref().is_some_and(|pane| !pane.open) {
+            self.toggle_pane(window, cx);
+        }
     }
 
     /// Whether the pane's page or its address field has the keyboard.
@@ -321,13 +354,28 @@ impl BrowserWindow {
     /// place that does. Runs on every render.
     pub(super) fn sync_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page_fullscreen = self.is_page_fullscreen();
+        let panel = self.rail_panel(window, cx).map(|(_, page)| page);
         let Some(pane) = self.pane.as_mut() else {
             return;
         };
         if pane.keys.is_empty() {
             pane.keys = window.keystroke_text_for(&TogglePane).into();
         }
-        let hidden = pane_hidden(pane.open, page_fullscreen, pane.tab.crashed.is_some());
+        // An extension's panel in the rail shows while the rail does.
+        match &panel {
+            Some(page) => {
+                let hidden = pane_hidden(pane.open, page_fullscreen, false, false);
+                let told = (page.entity_id(), hidden);
+                if pane.panel_hidden != Some(told) {
+                    pane.panel_hidden = Some(told);
+                    let page = page.clone();
+                    cx.defer_in(window, move |_, _, cx| page.read(cx).set_hidden(hidden));
+                }
+            }
+            None => pane.panel_hidden = None,
+        }
+        let crashed = pane.tab.crashed.is_some();
+        let hidden = pane_hidden(pane.open, page_fullscreen, crashed, panel.is_some());
         if hidden == pane.hidden {
             return;
         }
@@ -507,6 +555,20 @@ impl BrowserWindow {
                             .group_hover("pane-gap", |grip| grip.opacity(1.))
                     }),
             );
+        // An extension's side panel, such as Claude in Chrome's, takes the
+        // rail in place of the pane's page while it is open, as Chrome's
+        // side panel does. Closing it brings the pane's page back.
+        if let Some((name, panel)) = self.rail_panel(window, cx) {
+            let column = div()
+                .flex_shrink_0()
+                .w(px(width))
+                .h_full()
+                .flex()
+                .flex_col()
+                .child(self.render_panel_toolbar(name, width, cx))
+                .child(div().relative().flex_1().min_h_0().child(panel));
+            return Some((gap, column));
+        }
         let body = match (crashed, page) {
             (Some(kind), _) => self.crash_card(id, kind, cx),
             (None, Some(page)) => {
@@ -530,6 +592,41 @@ impl BrowserWindow {
             .children(strips)
             .child(div().relative().flex_1().min_h_0().child(body));
         Some((gap, column))
+    }
+
+    /// Over an extension's panel in the rail: its name, the button that
+    /// closes it, and the pill.
+    fn render_panel_toolbar(
+        &self,
+        name: SharedString,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let label = SharedString::from(format!("Close {name}"));
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(4.))
+            .h(px(TOOLBAR_HEIGHT))
+            .pb(px(4.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(8.))
+                    .text_size(px(13.))
+                    .text_color(rgba(colors().text_dim))
+                    .truncate()
+                    .child(name),
+            )
+            .child(
+                self.icon_button("rail-panel-close", "x", true, cx, |this, window, cx| {
+                    this.close_rail_panel(window, cx)
+                })
+                .aria_label(label),
+            )
+            .child(self.render_pill(true, width < NARROW, cx))
     }
 
     /// Back, forward, reload, the address, and the pill at the far end,
@@ -862,9 +959,11 @@ mod tests {
 
     #[test]
     fn the_pane_hides_only_for_its_own_reasons() {
-        assert!(!pane_hidden(true, false, false));
-        assert!(pane_hidden(false, false, false));
-        assert!(pane_hidden(true, true, false));
-        assert!(pane_hidden(true, false, true));
+        assert!(!pane_hidden(true, false, false, false));
+        assert!(pane_hidden(false, false, false, false));
+        assert!(pane_hidden(true, true, false, false));
+        assert!(pane_hidden(true, false, true, false));
+        // An extension's panel in the rail covers the pane's page.
+        assert!(pane_hidden(true, false, false, true));
     }
 }
