@@ -472,6 +472,26 @@ enum SidebarLayout {
     Fullscreen,
 }
 
+/// Whether the strip at the top of the sidebar has room for the right
+/// pane's button after its own: the sidebar toggle, back, forward and
+/// reload, each 28 wide and 2 apart. The sidebar is padded as
+/// `render_sidebar` pads it, and windowed the strip starts past the traffic
+/// lights. Without room, the button is left out rather than pushed under
+/// them.
+fn titlebar_fits_pane_button(layout: SidebarLayout, sidebar_width: f32, inset: f32) -> bool {
+    let padding = 10.
+        + SIDEBAR_RIGHT_PADDING
+        + (10. - SIDEBAR_RIGHT_PADDING) * inset / FLOATING_SIDEBAR_INSET;
+    let (lights, spacer_gap) = match layout {
+        SidebarLayout::Window => (TRAFFIC_LIGHTS_WIDTH - inset, 0.),
+        // Fullscreen, a spacer between the toggle and the rest is one more
+        // gap.
+        SidebarLayout::Fullscreen => (0., 2.),
+    };
+    let buttons = 5. * 28. + 4. * 2. + spacer_gap;
+    sidebar_width - padding - lights >= buttons
+}
+
 /// A tab that was taken out of the sidebar, and where it was, so that Cmd-Z
 /// can put it back there.
 struct ClosedTab {
@@ -968,6 +988,40 @@ impl BrowserWindow {
                     }
                 })
                 .ok();
+                // ORBIT_DEV_COMMAND_BAR_KEYS=<keys> presses those keys in the
+                // bar a moment later, through its key bindings, as a keyboard
+                // would: "down cmd-enter".
+                if let Ok(keys) = crate::dev::var("ORBIT_DEV_COMMAND_BAR_KEYS") {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1500))
+                        .await;
+                    let bar = this
+                        .read_with(cx, |this, _| {
+                            this.command_bar
+                                .as_ref()
+                                .map(|(handle, _)| gpui::AnyWindowHandle::from(*handle))
+                        })
+                        .ok()
+                        .flatten();
+                    for key in keys.split_whitespace() {
+                        match (bar, gpui::Keystroke::parse(key)) {
+                            (Some(bar), Ok(keystroke)) => {
+                                log::info!("ORBIT_DEV_COMMAND_BAR_KEYS: pressing {key}");
+                                let pressed = cx.update_window(bar, |_, window, cx| {
+                                    window.dispatch_keystroke(keystroke, cx);
+                                });
+                                // The bar has closed: nothing left to press.
+                                if pressed.is_err() {
+                                    break;
+                                }
+                            }
+                            (None, _) => log::warn!("ORBIT_DEV_COMMAND_BAR_KEYS: no bar"),
+                            (_, Err(error)) => {
+                                log::warn!("ORBIT_DEV_COMMAND_BAR_KEYS: {key}: {error}")
+                            }
+                        }
+                    }
+                }
                 // ORBIT_DEV_COMMAND_BAR_DISMISS=<seconds> closes it again
                 // after that long, as Escape does.
                 let Some(wait) = crate::dev::var("ORBIT_DEV_COMMAND_BAR_DISMISS")
@@ -2882,6 +2936,7 @@ impl BrowserWindow {
                 }
             }
             CommandBarEvent::SwitchToTab(id) => self.activate(*id, window, cx),
+            CommandBarEvent::DuplicateTab(id) => self.duplicate_tab(*id, window, cx),
             CommandBarEvent::CopyAnswer(answer) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(answer.clone()));
                 self.show_toast(format!("Copied {answer}"), cx);
@@ -3350,7 +3405,9 @@ impl BrowserWindow {
     ///
     /// Windowed, it leaves room for the traffic lights and keeps every button
     /// on the right. Fullscreen has no traffic lights, so the sidebar toggle
-    /// takes their place on the left.
+    /// takes their place on the left. While the right pane is closed, the
+    /// button that brings it out comes last, if there is room for it; if
+    /// not, it goes in the footer, on the left.
     fn render_titlebar(&self, layout: SidebarLayout, cx: &mut Context<Self>) -> impl IntoElement {
         let strip = div()
             .flex()
@@ -3361,17 +3418,28 @@ impl BrowserWindow {
             // on the traffic lights.
             .h(px(TITLEBAR_HEIGHT - 2. * self.sidebar_inset))
             .on_mouse_down(MouseButton::Left, window_drag_handle);
+        let pane_button = self
+            .render_sidebar_pane_button(cx)
+            .filter(|_| self.pane_button_in_titlebar(layout));
         match layout {
             SidebarLayout::Fullscreen => strip
                 .child(self.render_sidebar_toggle(cx))
                 .child(div().flex_1())
-                .child(self.render_nav_buttons(cx)),
+                .child(self.render_nav_buttons(cx))
+                .children(pane_button),
             SidebarLayout::Window => strip
                 .justify_end()
                 .pl(px(TRAFFIC_LIGHTS_WIDTH - self.sidebar_inset))
                 .child(self.render_sidebar_toggle(cx))
-                .child(self.render_nav_buttons(cx)),
+                .child(self.render_nav_buttons(cx))
+                .children(pane_button),
         }
+    }
+
+    /// Whether the right pane's button goes in the strip at the top of the
+    /// sidebar, rather than in its footer.
+    fn pane_button_in_titlebar(&self, layout: SidebarLayout) -> bool {
+        titlebar_fits_pane_button(layout, self.visible_sidebar_width, self.sidebar_inset)
     }
 
     /// The text of a field being edited, with a caret, or with the whole text
@@ -3972,7 +4040,7 @@ impl BrowserWindow {
             .children(self.render_downloads(cx))
             .children(self.render_sharing(cx))
             .children(self.render_media_controls(cx))
-            .child(self.render_space_switcher(cx))
+            .child(self.render_space_switcher(layout, cx))
             .children(self.render_tab_menu(cx))
             .children(self.render_folder_menu(cx))
             .children(self.render_extensions_menu(cx))
@@ -4172,7 +4240,7 @@ impl BrowserWindow {
     /// The bottom of the sidebar: one icon per space and a button to add one.
     /// Dropping a tab on a space's icon moves the tab there. Over a windowed
     /// page, which toasts cannot float on, toasts show here for a moment.
-    fn render_space_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_space_switcher(&self, layout: SidebarLayout, cx: &mut Context<Self>) -> AnyElement {
         if let Some(toast) = self.toast.clone().filter(|_| self.page_is_windowed(cx)) {
             return div()
                 .flex()
@@ -4185,6 +4253,13 @@ impl BrowserWindow {
                 .child(toast)
                 .into_any_element();
         }
+        // The right pane's button, when the strip at the top of the sidebar
+        // has no room for it: at the left edge, as the add button is at the
+        // right.
+        let pane_button = self
+            .render_sidebar_pane_button(cx)
+            .filter(|_| !self.pane_button_in_titlebar(layout))
+            .map(|button| div().absolute().left_0().child(button));
         let spaces = self.spaces.iter().enumerate().map(|(index, space)| {
             let selected = index == self.current;
             div()
@@ -4277,6 +4352,7 @@ impl BrowserWindow {
                     .aria_label("New Space"),
                 ),
             )
+            .children(pane_button)
             .children(
                 self.space_menu
                     .map(|index| self.render_space_menu(index, cx)),
@@ -4903,8 +4979,6 @@ impl BrowserWindow {
         spots.extend(in_hand);
         spots.extend(sidebar_hole);
         spots.extend(notice_holes.iter().map(|hole| (*hole, px(notice::RADIUS))));
-        // And one under the Rings pill, while the pane is closed.
-        spots.extend(self.pill_spot().and_then(clear_of_sidebar));
         let page = match (self.render_crash_card(cx), self.active_webview()) {
             (Some(card), _) => card,
             (None, Some(webview)) => {
@@ -4960,7 +5034,6 @@ impl BrowserWindow {
             true => (None, find_strip),
             false => (find_strip, None),
         };
-        let closed_pill = self.render_closed_pill(cx);
         // Over a windowed page, toasts show in the sidebar footer instead.
         let toast = self
             .toast
@@ -5278,8 +5351,7 @@ impl BrowserWindow {
                                         notices,
                                         &notice_holes,
                                         window,
-                                    ))
-                                    .children(closed_pill);
+                                    ));
                                 // Beside the right pane, the tab's find
                                 // strip is over the tab's page alone.
                                 match left_find_strip {
@@ -5393,5 +5465,33 @@ mod tests {
         assert_eq!(custom_icon("svg:../x.svg"), None);
         assert_eq!(custom_icon("home"), None);
         assert!(!is_symbol("svg-color:0a1b.svg"));
+    }
+
+    #[test]
+    fn the_right_panes_button_joins_the_sidebar_strip_only_with_room_for_it() {
+        // At the sidebar's own width it fits, kept open or floating.
+        assert!(titlebar_fits_pane_button(
+            SidebarLayout::Window,
+            SIDEBAR_WIDTH,
+            0.
+        ));
+        assert!(titlebar_fits_pane_button(
+            SidebarLayout::Window,
+            SIDEBAR_WIDTH,
+            FLOATING_SIDEBAR_INSET
+        ));
+        // At its narrowest it would push the buttons under the traffic
+        // lights, so it stays out.
+        assert!(!titlebar_fits_pane_button(
+            SidebarLayout::Window,
+            SIDEBAR_MIN_WIDTH,
+            0.
+        ));
+        // Fullscreen has no traffic lights: room at any width.
+        assert!(titlebar_fits_pane_button(
+            SidebarLayout::Fullscreen,
+            SIDEBAR_MIN_WIDTH,
+            0.
+        ));
     }
 }

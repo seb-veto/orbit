@@ -1,6 +1,8 @@
 //! The command bar, as Arc has it: one place to type an address or a search.
 //! Cmd-T opens it centered, for a new tab; Cmd-L or a click on the address
 //! opens it in place, grown out of the sidebar's URL field, for this tab.
+//! Cmd-Enter opens the chosen row in a new tab either way, and leaves the
+//! tab it was opened over as it was.
 //! Nothing behind it is dimmed, and a click anywhere else closes it.
 //!
 //! In place it is meant to read as the address field itself coming loose:
@@ -44,6 +46,7 @@ actions!(
     command_bar,
     [
         Confirm,
+        ConfirmInNewTab,
         Dismiss,
         SelectNext,
         SelectPrevious,
@@ -62,6 +65,7 @@ const LOOKUP_DELAY: Duration = Duration::from_millis(80);
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", Confirm, Some(CONTEXT)),
+        KeyBinding::new("cmd-enter", ConfirmInNewTab, Some(CONTEXT)),
         KeyBinding::new("escape", Dismiss, Some(CONTEXT)),
         KeyBinding::new("down", SelectNext, Some(CONTEXT)),
         KeyBinding::new("ctrl-n", SelectNext, Some(CONTEXT)),
@@ -80,6 +84,9 @@ pub enum CommandBarEvent {
         new_tab: bool,
     },
     SwitchToTab(u64),
+    /// Open this tab's page again in a new tab, as Duplicate Tab does: in
+    /// the tab's own space and profile, beside it. Cmd-Enter on its row.
+    DuplicateTab(u64),
     /// Put this answer to a sum on the clipboard.
     CopyAnswer(String),
     /// A browser action, from the table in `actions.rs`.
@@ -301,6 +308,31 @@ fn asks_engine(query: &str, chosen: &settings::Settings, private_window: bool) -
         && !is_address(query)
         && own_page(query).is_none()
         && keyword_search(query, &chosen.keywords).is_none()
+}
+
+/// What choosing a row does. `new_tab` is whether the bar opened for a new
+/// tab (Cmd-T) or for this one (Cmd-L). `in_new_tab` is Cmd-Enter: the row
+/// goes to a new tab whichever it was, and an open tab is duplicated rather
+/// than switched to, so the copy keeps the tab's space and profile.
+fn outcome(suggestion: Suggestion, new_tab: bool, in_new_tab: bool) -> CommandBarEvent {
+    let new_tab = new_tab || in_new_tab;
+    match suggestion {
+        Suggestion::Go(url) | Suggestion::Keyword { url, .. } | Suggestion::Visited { url, .. } => {
+            CommandBarEvent::Open { url, new_tab }
+        }
+        Suggestion::Search(query) | Suggestion::Suggested(query) => CommandBarEvent::Open {
+            url: settings::current().engine().url(&query),
+            new_tab,
+        },
+        Suggestion::Tab(tab) if in_new_tab => CommandBarEvent::DuplicateTab(tab.id),
+        Suggestion::Tab(tab) => CommandBarEvent::SwitchToTab(tab.id),
+        Suggestion::Answer(answer) => CommandBarEvent::CopyAnswer(answer),
+        Suggestion::Archived(tab) => CommandBarEvent::Open {
+            url: tab.url,
+            new_tab: true,
+        },
+        Suggestion::Command(command) => CommandBarEvent::Run((command.action)()),
+    }
 }
 
 impl CommandBar {
@@ -591,30 +623,15 @@ impl CommandBar {
         self.finish(CommandBarEvent::Dismissed, cx);
     }
 
-    fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// Acts on a row. `in_new_tab` is Cmd-Enter: wherever the bar opened,
+    /// the row opens in a new tab.
+    fn choose(&mut self, index: usize, in_new_tab: bool, cx: &mut Context<Self>) {
         let Some(suggestion) = self.suggestions.get(index).cloned() else {
             // Nothing to choose (an empty bar): Enter just closes it.
             self.finish(CommandBarEvent::Dismissed, cx);
             return;
         };
-        let new_tab = self.new_tab;
-        let event = match suggestion {
-            Suggestion::Go(url)
-            | Suggestion::Keyword { url, .. }
-            | Suggestion::Visited { url, .. } => CommandBarEvent::Open { url, new_tab },
-            Suggestion::Search(query) | Suggestion::Suggested(query) => CommandBarEvent::Open {
-                url: settings::current().engine().url(&query),
-                new_tab,
-            },
-            Suggestion::Tab(tab) => CommandBarEvent::SwitchToTab(tab.id),
-            Suggestion::Answer(answer) => CommandBarEvent::CopyAnswer(answer),
-            Suggestion::Archived(tab) => CommandBarEvent::Open {
-                url: tab.url,
-                new_tab: true,
-            },
-            Suggestion::Command(command) => CommandBarEvent::Run((command.action)()),
-        };
-        self.finish(event, cx);
+        self.finish(outcome(suggestion, self.new_tab, in_new_tab), cx);
     }
 
     fn accept_completion(&mut self, _: &AcceptCompletion, _: &mut Window, cx: &mut Context<Self>) {
@@ -623,7 +640,11 @@ impl CommandBar {
     }
 
     fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
-        self.choose(self.selected, cx);
+        self.choose(self.selected, false, cx);
+    }
+
+    fn confirm_in_new_tab(&mut self, _: &ConfirmInNewTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.choose(self.selected, true, cx);
     }
 
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
@@ -793,7 +814,10 @@ impl CommandBar {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.choose(index, cx)))
+            // Cmd-click is Cmd-Enter.
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                this.choose(index, event.modifiers().platform, cx)
+            }))
             .child(
                 div()
                     .flex()
@@ -1062,6 +1086,7 @@ impl Render for CommandBar {
             })
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::confirm_in_new_tab))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
@@ -1246,5 +1271,85 @@ mod tests {
             ..settings::Settings::default()
         };
         assert!(!asks_engine("rust borrow checker", &off, false));
+    }
+
+    fn opens(event: CommandBarEvent) -> Option<(String, bool)> {
+        match event {
+            CommandBarEvent::Open { url, new_tab } => Some((url, new_tab)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn cmd_enter_opens_the_row_in_a_new_tab_wherever_the_bar_opened() {
+        let places = [
+            Suggestion::Go("https://statefs.ai/".into()),
+            Suggestion::Visited {
+                title: "statefs - Google Search".into(),
+                url: "https://www.google.com/search?q=statefs".into(),
+            },
+            Suggestion::Keyword {
+                name: "GitHub".into(),
+                url: "https://github.com/search?q=gpui".into(),
+                query: "gpui".into(),
+            },
+            Suggestion::Search("statefs".into()),
+            Suggestion::Suggested("state farm".into()),
+        ];
+        for place in places {
+            // Enter goes where the bar was opened for: this tab from Cmd-L,
+            // a new one from Cmd-T.
+            let (here, new_tab) = opens(outcome(place.clone(), false, false)).unwrap();
+            assert!(!new_tab);
+            assert_eq!(
+                opens(outcome(place.clone(), true, false)),
+                Some((here.clone(), true))
+            );
+            // Cmd-Enter goes to a new tab from either, to the same place.
+            assert_eq!(
+                opens(outcome(place.clone(), false, true)),
+                Some((here.clone(), true))
+            );
+            assert_eq!(opens(outcome(place, true, true)), Some((here, true)));
+        }
+    }
+
+    #[test]
+    fn cmd_enter_on_an_open_tab_duplicates_it() {
+        let tab = Suggestion::Tab(TabEntry {
+            id: 7,
+            title: "statefs.ai — shared memory for AI agents".into(),
+            page_title: "statefs.ai — shared memory for AI agents".into(),
+            url: "https://statefs.ai/".into(),
+            icon: "world",
+            favicon: None,
+        });
+        // Enter still switches to it, as the row says.
+        assert!(matches!(
+            outcome(tab.clone(), true, false),
+            CommandBarEvent::SwitchToTab(7)
+        ));
+        assert!(matches!(
+            outcome(tab.clone(), false, false),
+            CommandBarEvent::SwitchToTab(7)
+        ));
+        // Cmd-Enter opens it again in a new tab, as Duplicate Tab does, so
+        // the copy keeps the tab's space and profile.
+        assert!(matches!(
+            outcome(tab.clone(), false, true),
+            CommandBarEvent::DuplicateTab(7)
+        ));
+        assert!(matches!(
+            outcome(tab, true, true),
+            CommandBarEvent::DuplicateTab(7)
+        ));
+    }
+
+    #[test]
+    fn cmd_enter_on_an_answer_still_copies_it() {
+        assert!(matches!(
+            outcome(Suggestion::Answer("42".into()), false, true),
+            CommandBarEvent::CopyAnswer(answer) if answer == "42"
+        ));
     }
 }
