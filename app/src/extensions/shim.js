@@ -10,6 +10,14 @@
   if (globalThis.__orbitBridge || !chrome?.runtime?.getManifest) return;
   globalThis.__orbitBridge = true;
 
+  // A changed bridge has a new generated worker URL. Activate that worker
+  // during installation: restored extension pages can otherwise keep the
+  // previous registration active and route messages to its old bridge.
+  if (typeof globalThis.skipWaiting === 'function' && typeof globalThis.addEventListener === 'function') {
+    const skipWaiting = globalThis.skipWaiting.bind(globalThis);
+    globalThis.addEventListener('install', (event) => event.waitUntil(skipWaiting()));
+  }
+
   // Taken now: hardened extensions (MetaMask's LavaMoat) take globals away
   // once they start.
   const setInterval = globalThis.setInterval.bind(globalThis);

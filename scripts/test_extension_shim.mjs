@@ -43,6 +43,7 @@ function harness({
   lookupGate = null,
   bridgeError = null,
   pendingLookups = 0,
+  globals = {},
 } = {}) {
   const calls = [];
   const nativeQueries = [];
@@ -99,6 +100,7 @@ function harness({
     setInterval: (...args) => { const timer = setInterval(...args); timer.unref(); return timer; },
     clearInterval,
     console: { error: (...args) => errors.push(args) },
+    ...globals,
   });
   return { chrome, native, calls, nativeQueries, errors };
 }
@@ -114,6 +116,35 @@ function port(from) {
   };
   return { instance, messages, disconnections, sent, disconnects: () => disconnects };
 }
+
+test('a replacement service worker activates while installation waits for skipWaiting', async () => {
+  const listeners = new Map();
+  let calls = 0;
+  let activate;
+  const activation = new Promise((resolve) => { activate = resolve; });
+  harness({ globals: {
+    skipWaiting() {
+      assert.equal(typeof this.addEventListener, 'function');
+      calls++;
+      return activation;
+    },
+    addEventListener(name, listener) { listeners.set(name, listener); },
+  } });
+  assert.deepEqual([...listeners.keys()], ['install']);
+  assert.equal(calls, 0, 'activation starts in the install event');
+  let lifetime;
+  listeners.get('install')({ waitUntil(promise) { lifetime = promise; } });
+  assert.equal(calls, 1);
+  assert.equal(lifetime, activation, 'the install event waits for the native activation promise');
+  activate();
+  await lifetime;
+});
+
+test('ordinary extension pages do not register worker lifecycle listeners', () => {
+  harness({ globals: {
+    addEventListener() { assert.fail('a page has no skipWaiting capability'); },
+  } });
+});
 
 test('a real panel sender has no tab, retains identity, and can answer synchronously', async () => {
   const h = harness();

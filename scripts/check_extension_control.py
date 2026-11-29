@@ -2,6 +2,8 @@
 """Exercise Rings extension control against a disposable app and local fixtures.
 
 Usage: python3 scripts/check_extension_control.py --bundle /path/to/Rings.app
+Add --upgrade-from /path/to/older/Rings.app to test worker registration migration
+using the same disposable profile without reinstalling the fixture extension.
 
 Uses the smoke harness's isolated profile and process cleanup. It never attaches
 to an existing browser, signs in, or visits a remote test site. A dev/ad-hoc
@@ -174,9 +176,12 @@ class FixtureApp(smoke.App):
         self.environment.update({
             "ORBIT_DEV_BACKGROUND": "1",
             "ORBIT_DEV_COMMANDS": "1",
-            "ORBIT_DEV_EXTENSION": str(self.fixture),
             "ORBIT_DEV_OPEN": self.start_url,
         })
+        # An upgrade run retains the installed extension and its Chromium worker
+        # registration. Reinstalling it would hide the cache-migration bug.
+        if self.launches == 0:
+            self.environment["ORBIT_DEV_EXTENSION"] = str(self.fixture)
         super().launch(port)
 
 
@@ -211,15 +216,17 @@ def wait_target(ctx, predicate, label, timeout=20):
 def attach_worker(ctx):
     def find():
         for target in ctx.targets():
-            if target.get("type") != "service_worker" or not target.get("url", "").endswith("/orbit_worker.js"):
+            if target.get("type") != "service_worker" or not target.get("url", "").startswith("chrome-extension://"):
                 continue
-            page = ctx.attach(target)
+            page = None
             try:
+                page = ctx.attach(target)
                 if page.eval("chrome.runtime.getManifest().name") == FIXTURE_NAME:
                     return page
             except (smoke.Failed, OSError):
                 pass
-            page.close()
+            if page is not None:
+                page.close()
         return None
     worker = smoke.wait_until(find, 20, .25)
     require(worker, "The fixture extension service worker did not start")
@@ -249,19 +256,51 @@ def expect_sender(value, has_tab, origin, path, frame=False, extension_id=None):
     return value
 
 
-def run_controls(ctx, site, checks):
+def worker_registration(ctx):
+    worker = attach_worker(ctx)
+    latest = {}
+    def active_registration():
+        nonlocal latest
+        latest = worker.eval("({extensionId:chrome.runtime.id,scriptUrl:location.href,"
+                             "activeScriptUrl:self.registration.active?.scriptURL,"
+                             "waitingScriptUrl:self.registration.waiting?.scriptURL,"
+                             "installingScriptUrl:self.registration.installing?.scriptURL,"
+                             "workerPath:chrome.runtime.getManifest().background.service_worker,"
+                             "version:chrome.runtime.getManifest().version})")
+        return latest if latest.get("activeScriptUrl") == latest.get("scriptUrl") else None
+    # A newly visible target may only be the WAITING worker. Native extension
+    # messaging is routed through the ACTIVE registration, so observe both.
+    return smoke.wait_until(active_registration, 10, .15) or latest
+
+
+def verify_upgrade(before, after):
+    require(before["extensionId"] == after["extensionId"], "Upgrade changed the extension identity")
+    require(before["version"] == after["version"], "Upgrade changed the extension version")
+    require(before["scriptUrl"] != after["scriptUrl"],
+            f"Upgrade retained the cached worker URL: {before['scriptUrl']}")
+    require(after["scriptUrl"].endswith("/" + after["workerPath"]),
+            f"The running worker disagrees with the new manifest: {after}")
+    require(before.get("activeScriptUrl") == before["scriptUrl"],
+            f"The legacy worker was not active before upgrade: {before}")
+    require(after.get("activeScriptUrl") == after["scriptUrl"],
+            f"The new worker is visible but is not the active registration: {after}")
+    return {"before": before, "after": after, "fixtureReinstalled": False}
+
+
+def run_controls(ctx, site, checks, main_url=None):
+    main_url = main_url or site.url("/control")
     worker = attach_worker(ctx)
     extension_id = worker.eval("chrome.runtime.id")
     extension_origin = "chrome-extension://" + extension_id
     panel_url = extension_origin + "/panel.html"
-    main_target = wait_target(ctx, lambda t: t.get("url") == site.url("/control"), "main fixture")
+    main_target = wait_target(ctx, lambda t: t.get("url") == main_url, "main fixture")
     main_page = ctx.attach(main_target)
     require(smoke.wait_until(lambda: main_page.peek("document.readyState") == "complete", 10),
             "The local fixture page did not finish loading")
     def known_main_tab():
         try:
             tab = worker.eval(
-                "chrome.tabs.query({}).then(tabs=>tabs.find(tab=>tab.url===" + json.dumps(site.url("/control")) + "))",
+                "chrome.tabs.query({}).then(tabs=>tabs.find(tab=>tab.active && tab.url===" + json.dumps(main_url) + "))",
                 await_promise=True, timeout=5,
             )
             return tab if tab and tab.get("active") else None
@@ -391,11 +430,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", required=True, type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--upgrade-from", type=Path,
+                        help="first register the fixture worker with this older bundle, then upgrade the same disposable profile")
     parser.add_argument("--startup-timeout", type=int, default=60)
     args = parser.parse_args(argv)
     out = args.out or Path(__file__).resolve().parents[1] / "target" / "extension-control" / dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = out.resolve()
     require((args.bundle / "Contents/Info.plist").is_file(), "--bundle must name a built macOS app")
+    if args.upgrade_from:
+        require((args.upgrade_from / "Contents/Info.plist").is_file(), "--upgrade-from must name an older built macOS app")
     require(not smoke.screen_is_locked(), "Unlock the Mac before running this integration fixture")
     require(not (out / "results.json").exists(), "Choose a fresh --out directory to preserve prior receipts")
     out.mkdir(parents=True, exist_ok=True)
@@ -407,11 +450,28 @@ def main(argv=None):
             fixture = scratch / "extension"
             write_fixture(fixture, site)
             try:
-                app = FixtureApp(args.bundle, scratch, out, site, fixture, args.startup_timeout)
+                app = FixtureApp(args.upgrade_from or args.bundle, scratch, out, site, fixture, args.startup_timeout)
                 reason = app.wait_for_page(args.startup_timeout)
                 require(not reason, reason)
                 ctx = smoke.Context(app.port, site, app.downloads, app.process, log=out / "app.log", app=app)
-                run_controls(ctx, site, checks)
+                if args.upgrade_from:
+                    before = worker_registration(ctx)
+                    print(json.dumps({"phase": "legacy-worker-registered", "registration": before}), flush=True)
+                    ctx.finish_check()
+                    app.stop()
+                    # Same disposable profile, same installed extension, same
+                    # Chromium cache. Only the executable changes.
+                    app.bundle = args.bundle.resolve()
+                    app.executable = smoke.bundle_executable(app.bundle)
+                    app.start_url = site.url("/control?phase=upgraded")
+                    app.log = open(out / "app.log", "ab")
+                    app.launch(smoke.free_port())
+                    reason = app.wait_for_page(args.startup_timeout)
+                    require(not reason, reason)
+                    ctx = smoke.Context(app.port, site, app.downloads, app.process, log=out / "app.log", app=app)
+                    after = worker_registration(ctx)
+                    checks.run("persisted-worker-registration-upgrade", lambda: verify_upgrade(before, after))
+                run_controls(ctx, site, checks, main_url=app.start_url)
             except Exception as error:
                 row = {"check": "fixture-setup-or-continuation", "status": "failed", "error": str(error)}
                 checks.rows.append(row)
@@ -421,7 +481,9 @@ def main(argv=None):
                     ctx.finish_check()
                 if app:
                     app.stop()
-    report = {"bundle": str(args.bundle.resolve()), "checks": checks.rows,
+    report = {"bundle": str(args.bundle.resolve()),
+              "upgrade_from": str(args.upgrade_from.resolve()) if args.upgrade_from else None,
+              "checks": checks.rows,
               "passed": bool(checks.rows) and all(row["status"] == "passed" for row in checks.rows)}
     (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({"passed": report["passed"], "results": str(out / "results.json")}), flush=True)
