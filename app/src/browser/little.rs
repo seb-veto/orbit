@@ -157,7 +157,8 @@ fn open(start: Start, cx: &mut App) {
             Some(_) => WindowKind::Normal,
             None => WindowKind::Floating,
         },
-        window_background: WindowBackgroundAppearance::Blurred,
+        // Solid, like a browser window: nothing behind it shows through.
+        window_background: WindowBackgroundAppearance::Opaque,
         window_min_size: Some(self::window_size(MIN_SIZE)),
         focus: in_front,
         ..Default::default()
@@ -166,6 +167,10 @@ fn open(start: Start, cx: &mut App) {
         // A little window can be the last one open, and closing that one
         // quits.
         window.on_window_should_close(cx, crate::ask_before_closing_the_last);
+        // Bare, the window is black until it has drawn itself: covered in
+        // its own ground until then.
+        crate::window_chrome::set_ground(window, Some(colors().glass_over_page >> 8));
+        window.on_next_frame(|window, _| crate::window_chrome::set_ground(window, None));
         let webview = match page {
             Page::Popup(popup) => match adopted(popup, window, cx) {
                 Some(webview) => webview,

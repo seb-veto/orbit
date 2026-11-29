@@ -5033,8 +5033,8 @@ impl BrowserWindow {
             .flex()
             .flex_row()
             .size_full()
-            // The space's theme over the system blur, as Arc tints its
-            // windows: first, so everything else draws on top of it. It has
+            // The space's theme, as Arc tints its windows, and the window's
+            // solid ground: first, so everything else draws on top of it. It has
             // no mouse handlers, so the pointer goes straight through.
             .child(self.render_backdrop(window))
             .text_color(rgba(colors().text))

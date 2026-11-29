@@ -511,7 +511,7 @@ pub fn tell_the_screen_now() {}
 /// Covers a window with a plain color, or takes the cover away again.
 ///
 /// A window is on the screen before anything has been drawn in it, and bare,
-/// a blurred one is light glass. The cover is a view of its own on top of
+/// an opaque one is black. The cover is a view of its own on top of
 /// everything else in the window, which shows without a frame having been
 /// drawn. `color` is 0xRRGGBB.
 #[cfg(target_os = "macos")]
