@@ -8,9 +8,12 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# A new push to a pull request replaces its older run. Runs on main are kept:
+# each one ends in the release bundle that scripts/install-latest.sh installs,
+# and merges landing minutes apart would otherwise cancel every one of them.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   fmt:
