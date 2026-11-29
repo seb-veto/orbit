@@ -1020,7 +1020,18 @@ impl Webview {
                 input_trace("focus in");
                 this.set_browser_focus(true)
             }),
-            cx.on_focus_out(focus_handle, window, |this, _, _, _| {
+            cx.on_focus_out(focus_handle, window, |this, _, window, _| {
+                // The whole window going to the back is not the page losing
+                // focus to something else in it. AppKit and Chromium already
+                // know the window resigned key, and taking the keyboard from
+                // the page here made it bounce on the way back: focus, then
+                // blur a millisecond later, which leaves pages that wait for
+                // focus before they enable a button (GitHub's Authorize, and
+                // other OAuth consent pages) disabled for good.
+                if !window.is_window_active() {
+                    input_trace("focus out with the window");
+                    return;
+                }
                 input_trace("focus out");
                 this.set_browser_focus(false)
             }),
