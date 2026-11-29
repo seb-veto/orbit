@@ -399,8 +399,18 @@ PDF_BYTES = (
     b"trailer<</Root 1 0 R>>\n%%EOF\n"
 )
 
-LINKS_PAGE = """<!doctype html>
+# Every page of the test site is dark, as Rings is: anyone watching a run, or
+# looking at its screenshots, sees what a dark page looks like in it.
+DARK_HEAD = (
+    '<meta name="color-scheme" content="dark">'
+    "<style>:root { color-scheme: dark } "
+    "body { background: #121212; color: #e6e6e6 } "
+    "a { color: #8ab4f8 }</style>"
+)
+
+LINKS_PAGE = f"""<!doctype html>
 <meta charset="utf-8">
+{DARK_HEAD}
 <title>Orbit smoke test</title>
 <body style="margin: 24px; font: 16px sans-serif">
 <p><a id="blank" target="_blank" href="/target?from=blank">target=_blank</a></p>
@@ -409,8 +419,9 @@ LINKS_PAGE = """<!doctype html>
 <p><a id="mailto" href="mailto:smoke@orbit.invalid">A mail link</a></p>
 """
 
-TARGET_PAGE = """<!doctype html>
+TARGET_PAGE = f"""<!doctype html>
 <meta charset="utf-8">
+{DARK_HEAD}
 <title>Target</title>
 <body>Target page</body>
 """
@@ -418,14 +429,16 @@ TARGET_PAGE = """<!doctype html>
 # What Rings's right pane opens in the smoke test, in place of Claude: the
 # app is pointed at it through ui-preferences.json before it first starts.
 PANE_PATH = "/pane"
-PANE_PAGE = """<!doctype html>
+PANE_PAGE = f"""<!doctype html>
 <meta charset="utf-8">
+{DARK_HEAD}
 <title>Rings pane</title>
 <body>The right pane</body>
 """
 
-OPENER_PAGE = """<!doctype html>
+OPENER_PAGE = f"""<!doctype html>
 <meta charset="utf-8">
+{DARK_HEAD}
 <title>Popup</title>
 <script>if (window.opener) window.opener.postMessage("opened", "*");</script>
 """
@@ -439,6 +452,7 @@ ARTICLE_NOISE = "SIDEBAR-NOISE"
 # and app/src/reader.rs wants 200 characters in all.
 ARTICLE_PAGE = f"""<!doctype html>
 <meta charset="utf-8">
+{DARK_HEAD}
 <title>{ARTICLE_TITLE}</title>
 <body style="margin: 24px; font: 16px sans-serif">
 <nav><a href="/links">Home</a> <a href="/target">Elsewhere</a></nav>
@@ -463,7 +477,7 @@ OPEN_LINK = """(() => {
     link.target = '_blank';
     link.textContent = 'open';
     link.style.cssText = 'position: fixed; left: 8px; top: 8px; z-index: 2147483647;'
-      + ' padding: 4px; background: #fff; color: #00f; font: 16px sans-serif';
+      + ' padding: 4px; background: #222; color: #8ab4f8; font: 16px sans-serif';
     document.body.append(link);
   }
   link.href = %s;
@@ -534,12 +548,12 @@ class SiteHandler(http.server.BaseHTTPRequestHandler):
         elif path == "/auth":
             expected = "Basic " + base64.b64encode(AUTH_USER.encode()).decode()
             if self.headers.get("Authorization") == expected:
-                self._send(200, b"<title>Signed in</title>Signed in")
+                self._send(200, (DARK_HEAD + "<title>Signed in</title>Signed in").encode())
             else:
                 challenge = ("WWW-Authenticate", 'Basic realm="Orbit smoke test"')
-                self._send(401, b"<title>No</title>AUTH-REFUSED", headers=[challenge])
+                self._send(401, (DARK_HEAD + "<title>No</title>AUTH-REFUSED").encode(), headers=[challenge])
         else:
-            self._send(404, b"Not here")
+            self._send(404, (DARK_HEAD + "Not here").encode())
 
 
 class QuietServer(http.server.ThreadingHTTPServer):
