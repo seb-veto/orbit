@@ -249,7 +249,72 @@
     return tab.id;
   };
 
-  const { tabs, windows, action, sidePanel, identity, contextMenus, commands } = chrome;
+  const { tabs, windows, action, sidePanel, identity, contextMenus, commands, tabGroups } = chrome;
+
+  // Tab groups. Chromium keeps them in its tab strip, which Orbit has none of,
+  // so its own calls answer "No current window". Orbit shows no groups, so
+  // they are kept here, for the extension alone: which tabs are in which
+  // group, with each group's title and color. They live in the extension's
+  // cache storage, which its service worker and its pages share and which
+  // outlasts the worker going to sleep, under an address only this reads.
+  // Claude in Chrome puts the tabs it works in into a group of its own, and
+  // without this its side panel cannot start.
+  const GROUPS = 'https://orbit.invalid/tab-groups';
+  let groupsInMemory = { groups: {}, members: {} };
+  const loadGroups = async () => {
+    try {
+      const saved = await (await caches.open('orbit')).match(GROUPS);
+      if (saved) groupsInMemory = await saved.json();
+    } catch {}
+    return groupsInMemory;
+  };
+  const saveGroups = async (groups) => {
+    groupsInMemory = groups;
+    try {
+      await (await caches.open('orbit')).put(GROUPS, new Response(JSON.stringify(groups)));
+    } catch {}
+  };
+  class LocalEvent {
+    listeners = new Set();
+    addListener(listener) {
+      this.listeners.add(listener);
+    }
+    removeListener(listener) {
+      this.listeners.delete(listener);
+    }
+    hasListener(listener) {
+      return this.listeners.has(listener);
+    }
+    hasListeners() {
+      return this.listeners.size > 0;
+    }
+    fire(...args) {
+      for (const listener of this.listeners) {
+        try {
+          listener(...args);
+        } catch {}
+      }
+    }
+  }
+  const groupEvents = {
+    onCreated: new LocalEvent(),
+    onUpdated: new LocalEvent(),
+    onRemoved: new LocalEvent(),
+    onMoved: new LocalEvent(),
+  };
+  // The extension's other pages hear of changes made here.
+  const groupChannel = new BroadcastChannel('orbit-tab-groups');
+  groupChannel.onmessage = ({ data }) => groupEvents[data?.event]?.fire(data.group);
+  const announce = (event, group) => {
+    groupEvents[event].fire(group);
+    groupChannel.postMessage({ event, group });
+  };
+  // Tabs as the extension is told of them: with the group each is in.
+  const grouped = async (list) => {
+    const { members } = await loadGroups();
+    return list.map((tab) => ({ ...tab, groupId: members[tab.id] ?? -1 }));
+  };
+  const withGroups = async (current) => ({ ...current, tabs: await grouped(current.tabs) });
 
   // The tab this page is in, if it is in one the browser lists. A popup, a
   // side panel and the service worker are not.
@@ -260,11 +325,62 @@
   };
 
   if (tabs) {
-    api(tabs, 'query', async (info = {}) => query(info, await state()));
+    api(tabs, 'query', async (info = {}) => {
+      const current = await withGroups(await state());
+      return query(info, current).filter(
+        (tab) => info.groupId === undefined || tab.groupId === info.groupId,
+      );
+    });
     api(tabs, 'get', async (id) => {
-      const tab = (await state()).tabs.find((tab) => tab.id === id);
+      const tab = (await withGroups(await state())).tabs.find((tab) => tab.id === id);
       if (!tab) throw new Error(`No tab with id: ${id}.`);
       return tab;
+    });
+    api(tabs, 'group', async (options = {}) => {
+      const ids = [options.tabIds ?? []].flat();
+      if (!ids.length) throw new Error('No tabs to group.');
+      const current = await state();
+      const found = ids.map((id) => current.tabs.find((tab) => tab.id === id));
+      if (found.some((tab) => !tab)) throw new Error(`No tab with id: ${ids[found.indexOf(undefined)]}.`);
+      const groups = await loadGroups();
+      let group = options.groupId === undefined ? null : groups.groups[options.groupId];
+      if (options.groupId !== undefined && !group) {
+        throw new Error(`No group with id: ${options.groupId}.`);
+      }
+      const created = !group;
+      if (!group) {
+        let id;
+        do id = 1 + Math.floor(Math.random() * 2 ** 30);
+        while (groups.groups[id]);
+        group = {
+          id,
+          collapsed: false,
+          color: 'grey',
+          title: '',
+          windowId: options.createProperties?.windowId ?? found[0].windowId,
+          shared: false,
+        };
+        groups.groups[id] = group;
+      }
+      for (const id of ids) groups.members[id] = group.id;
+      await saveGroups(groups);
+      if (created) announce('onCreated', group);
+      return group.id;
+    });
+    api(tabs, 'ungroup', async (tabIds) => {
+      const groups = await loadGroups();
+      const touched = new Set();
+      for (const id of [tabIds].flat()) {
+        if (groups.members[id] !== undefined) touched.add(groups.members[id]);
+        delete groups.members[id];
+      }
+      const emptied = [...touched].filter(
+        (group) => !Object.values(groups.members).includes(group),
+      );
+      const gone = emptied.map((id) => groups.groups[id]).filter(Boolean);
+      for (const id of emptied) delete groups.groups[id];
+      await saveGroups(groups);
+      for (const group of gone) announce('onRemoved', group);
     });
     api(tabs, 'getCurrent', async () => ownTab(await state()));
     api(tabs, 'create', (properties = {}) => call('tabs.create', [properties]));
@@ -295,13 +411,51 @@
     event(tabs, 'onUpdated', 'tabs.onUpdated');
   }
 
+  if (tabGroups) {
+    const groupOf = async (id) => {
+      const group = (await loadGroups()).groups[id];
+      if (!group) throw new Error(`No group with id: ${id}.`);
+      return group;
+    };
+    api(tabGroups, 'get', groupOf);
+    api(tabGroups, 'query', async (info = {}) => {
+      const { focused } = await state();
+      return Object.values((await loadGroups()).groups).filter(
+        (group) =>
+          (info.title === undefined || group.title === info.title) &&
+          (info.color === undefined || group.color === info.color) &&
+          (info.collapsed === undefined || group.collapsed === info.collapsed) &&
+          (info.windowId === undefined ||
+            group.windowId === (isCurrent(info.windowId) ? focused : info.windowId)),
+      );
+    });
+    api(tabGroups, 'update', async (id, changes = {}) => {
+      const groups = await loadGroups();
+      const group = groups.groups[id];
+      if (!group) throw new Error(`No group with id: ${id}.`);
+      for (const key of ['title', 'color', 'collapsed']) {
+        if (changes[key] !== undefined) group[key] = changes[key];
+      }
+      await saveGroups(groups);
+      announce('onUpdated', group);
+      return group;
+    });
+    // Orbit has no strip to move a group along: it stays as it is.
+    api(tabGroups, 'move', async (id) => {
+      const group = await groupOf(id);
+      announce('onMoved', group);
+      return group;
+    });
+    for (const [name, groupEvent] of Object.entries(groupEvents)) define(tabGroups, name, groupEvent);
+  }
+
   if (windows) {
     const withTabs = (window, tabs, options) =>
       options?.populate
         ? { ...window, tabs: tabs.filter((tab) => tab.windowId === window.id) }
         : window;
     const windowOf = async (pick, options) => {
-      const current = await state();
+      const current = await withGroups(await state());
       const id = await pick(current);
       const window = current.windows.find((window) => window.id === id);
       if (!window) throw new Error('No window');
@@ -317,7 +471,7 @@
       windowOf(({ focused }) => (isCurrent(id) ? focused : id), options),
     );
     api(windows, 'getAll', async (options) => {
-      const current = await state();
+      const current = await withGroups(await state());
       return current.windows.map((window) => withTabs(window, current.tabs, options));
     });
     api(windows, 'create', (data = {}) => call('windows.create', [data]));
