@@ -345,8 +345,8 @@ mod tests {
             .iter()
             .map(|name| helper_identifier(name).unwrap())
             .collect();
-        assert_eq!(identifiers[0], "com.example.rings-placeholder.helper");
-        assert_eq!(identifiers[1], "com.example.rings-placeholder.helper.gpu");
+        assert_eq!(identifiers[0], "com.tryveto.rings.helper");
+        assert_eq!(identifiers[1], "com.tryveto.rings.helper.gpu");
         identifiers.sort();
         identifiers.dedup();
         assert_eq!(identifiers.len(), names.len());
@@ -364,7 +364,7 @@ mod tests {
 
         assert_eq!(
             read(&helper.join("Contents/Info.plist"))["CFBundleIdentifier"].as_string(),
-            Some("com.example.rings-placeholder.helper.gpu")
+            Some("com.tryveto.rings.helper.gpu")
         );
     }
 }
