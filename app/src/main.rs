@@ -10,6 +10,7 @@ mod agent;
 mod app_icon;
 mod archive;
 mod assets;
+mod board;
 mod brand;
 mod browser;
 mod browser_import;

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en" data-page="board">
+<head>
+<meta charset="utf-8">
+<title>Board</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239a9a9e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 4l6 0'/%3E%3Cpath d='M14 4l6 0'/%3E%3Cpath d='M4 8m0 2a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2z'/%3E%3Cpath d='M14 8m0 2a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="page.css">
+<link rel="stylesheet" href="board.css">
+<script src="page.js" defer></script>
+<script src="board.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Board</h1>
+    <p id="synced" class="note"></p>
+  </header>
+  <p id="hint" class="note" hidden>The board fills in when Duet's sync writes ~/.hale/board/board.json.</p>
+  <p id="error" class="error" role="status" hidden></p>
+  <div id="columns" class="columns"></div>
+</main>
+</body>
+</html>

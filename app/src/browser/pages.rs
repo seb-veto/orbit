@@ -17,10 +17,10 @@ use super::{
 };
 use crate::{
     actions::{
-        command_named, LoadUnpackedExtension, ManageExtensions, ReaderMode, ShowAbout,
+        command_named, LoadUnpackedExtension, ManageExtensions, ReaderMode, ShowAbout, ShowBoard,
         ShowDownloads, ShowExtensions, ShowHistory, ShowPasswords, ShowSettings, ShowSiteInfo,
     },
-    default_browser,
+    board, default_browser,
     downloads::Downloads,
     extensions::page_url,
     history::{self, History},
@@ -331,6 +331,8 @@ fn on_page_request(request: &Value, cx: &mut App) {
             let article = id.and_then(|id| cx.try_global::<Articles>()?.get(id));
             post("reader", json!({ "id": id, "article": article }), cx);
         }
+        ("board", "read") => send_board(cx),
+        ("board", "open") => open_from_board(request, cx),
         ("welcome", "load") => send_welcome(cx),
         ("welcome", "import-scan" | "import-run") => on_import_request(action, request, cx),
         ("welcome", "import-safari") => import_safari(cx),
@@ -352,6 +354,65 @@ fn on_page_request(request: &Value, cx: &mut App) {
         }
         _ => log::warn!("unknown request from {page}: {action}"),
     }
+}
+
+/// Tells `orbit://board` what the board's files say now. The page asks every
+/// few seconds while it shows, so they are read off the main thread.
+fn send_board(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let read = cx.background_executor().spawn(async { board::read() });
+        let state = read.await.to_page(board::now());
+        cx.update(|cx| post("board", state, cx));
+    })
+    .detach();
+}
+
+/// Opens one of a card's links. The page names it only by its card and its
+/// kind, and the address is looked up in a fresh read of the files, so no
+/// page can have an address of its own opened.
+fn open_from_board(request: &Value, cx: &mut App) {
+    let id = request["card_id"].as_str().unwrap_or_default().to_string();
+    let which = request["which"].as_str().unwrap_or_default().to_string();
+    cx.spawn(async move |cx| {
+        let url = cx
+            .background_executor()
+            .spawn(async move { board::read().link_of(&id, &which, board::now()) })
+            .await;
+        cx.update(|cx| match url {
+            Some(url) => open_board_link(url, cx),
+            None => log::warn!("the board asked for a link its card does not have"),
+        });
+    })
+    .detach();
+}
+
+/// Duet's own address goes to macOS, which hands it to Duet. A web page
+/// opens in a tab of the window the board is in.
+fn open_board_link(url: String, cx: &mut App) {
+    if board::is_duet_link(&url) {
+        // macOS says nothing when no app takes the address, so this does.
+        if crate::system::app_for_url(&url).is_none() {
+            toast("Duet is not set up to open its links on this Mac", cx);
+            return;
+        }
+        cx.open_url(&url);
+        return;
+    }
+    if !board::is_web_link(&url) {
+        return;
+    }
+    let Some(handle) = window_showing("board", cx) else {
+        return;
+    };
+    // In Hale Deck a card's page opens in a new pane beside the board, as a
+    // session opens beside the list in Craft Agents; elsewhere in a tab.
+    handle
+        .update(cx, |this, window, cx| {
+            if !this.go_to_or_open_in_pane(url.clone(), true, window, cx) {
+                this.open_tab(url, window, cx)
+            }
+        })
+        .ok();
 }
 
 /// Moving in from another browser, for the onboarding page. A scan lists
@@ -715,6 +776,7 @@ impl BrowserWindow {
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| {
                 this.open_own_page("history", window, cx)
             }))
+            .on_action(cx.listener(|this, _: &ShowBoard, window, cx| this.open_board(window, cx)))
             .on_action(cx.listener(|this, _: &ShowDownloads, window, cx| {
                 this.open_own_page("downloads", window, cx)
             }))

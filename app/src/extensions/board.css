@@ -1,0 +1,37 @@
+/* The Board: five columns side by side, as wide as the window, each a list of
+   cards like the other pages' cards. Too narrow for all five, they scroll
+   sideways rather than squeeze. */
+main { max-width: none; padding: 32px 28px; }
+header .note { margin: 0; }
+#hint, #error { margin: -12px 0 20px; }
+
+.columns {
+  display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr));
+  gap: 16px; align-items: start; overflow-x: auto; padding-bottom: 8px;
+}
+.column h2.group { display: flex; align-items: baseline; gap: 6px; margin: 0 0 8px 2px; }
+.count { font-weight: 400; }
+.cards { display: flex; flex-direction: column; gap: 8px; }
+.none { margin: 4px 2px; color: var(--dim); font-size: 12px; }
+
+.task { padding: 4px; background: var(--card); border: 1px solid var(--stroke); border-radius: 12px; }
+.task .body {
+  display: block; width: 100%; padding: 8px 10px; border-radius: 8px;
+  color: var(--text); font-size: 14px; text-align: left;
+}
+.task button.body:hover { background: var(--hover); color: var(--text); }
+.task .title { display: block; font-weight: 500; overflow-wrap: anywhere; }
+.task .line { display: block; margin-top: 2px; color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+/* A question for the person reads as one. */
+.task .line.asks { color: var(--text); }
+
+.tags { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 10px 8px; }
+.tag {
+  max-width: 100%; padding: 1px 7px; border-radius: 6px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+  background: var(--hover); color: var(--dim); font-size: 11px;
+}
+.tag.failed, .tag.late { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+
+.links { display: flex; flex-wrap: wrap; gap: 2px; padding: 0 4px 4px; }
+.links button { padding: 3px 8px; font-size: 12px; }

@@ -116,6 +116,9 @@ const PAGE_FILES: &[(&str, &str)] = &[
     ("planet.js", include_str!("extensions/planet.js")),
     ("about.html", include_str!("extensions/about.html")),
     ("about.js", include_str!("extensions/about.js")),
+    ("board.html", include_str!("extensions/board.html")),
+    ("board.js", include_str!("extensions/board.js")),
+    ("board.css", include_str!("extensions/board.css")),
     ("probe.html", PROBE_PAGE),
 ];
 /// Orbit's pages: what follows `orbit://`, and the page's own file.
@@ -127,6 +130,7 @@ const PAGES: &[(&str, &str)] = &[
     ("reader", "reader.html"),
     ("welcome", "welcome.html"),
     ("about", "about.html"),
+    ("board", "board.html"),
 ];
 /// Set once Chromium has loaded Orbit's own extension: before that its pages
 /// have nothing to load from.

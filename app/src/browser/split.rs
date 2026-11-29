@@ -296,6 +296,11 @@ fn halves(area: Bounds<Pixels>, share: f32) -> (Bounds<Pixels>, Bounds<Pixels>) 
 }
 
 impl Splits {
+    /// The other half of the pair on screen, if one is.
+    pub(super) fn half_showing(&self) -> Option<u64> {
+        self.shown.as_ref().map(|(id, _)| *id)
+    }
+
     pub(super) fn join(&mut self, left: u64, right: u64) {
         self.put(Pair::new(left, right));
     }
@@ -360,7 +365,10 @@ impl Splits {
 impl BrowserWindow {
     /// Whether the tab's page is on screen.
     pub(super) fn shows_tab(&self, id: u64) -> bool {
-        self.active == Some(id) || self.active.and_then(|tab| self.partner_in_view(tab)) == Some(id)
+        self.active == Some(id)
+            || self.active.and_then(|tab| self.partner_in_view(tab)) == Some(id)
+            // A pane of Hale Deck's on screen shows too: it must not sleep.
+            || self.panes_showing().contains(&id)
     }
 
     pub(super) fn partner_in_view(&self, tab: u64) -> Option<u64> {
@@ -457,7 +465,10 @@ impl BrowserWindow {
     ) {
         let handle = webview.focus_handle(cx);
         cx.on_focus_in(&handle, window, move |this, window, cx| {
-            if this.links.splits.together(this.active, tab_id) {
+            // And in a pane of Hale Deck's row.
+            if this.links.splits.together(this.active, tab_id)
+                || this.strip_together(this.active, tab_id)
+            {
                 this.activate(tab_id, window, cx);
             }
         })
@@ -520,9 +531,10 @@ impl BrowserWindow {
         // A page in fullscreen has the window to itself. A page sliding out
         // of a split shows beside the one that stays until it is gone.
         let leaving = self.links.splits.motion.and_then(|motion| motion.gone);
+        // Hale Deck's panes have the page area while they show.
         let wanted = self
             .active
-            .filter(|_| !self.is_page_fullscreen())
+            .filter(|_| !self.is_page_fullscreen() && !self.strip_active())
             .and_then(|tab| {
                 let leaving = leaving.filter(|gone| *gone != tab && self.in_view(*gone));
                 self.partner_in_view(tab).or(leaving)
@@ -542,7 +554,8 @@ impl BrowserWindow {
         cx.defer_in(window, move |this, window, cx| {
             if let Some((id, webview)) = leaving {
                 let shown = this.links.splits.shown.as_ref().map(|(id, _)| *id);
-                if this.active != Some(id) && shown != Some(id) {
+                let in_row = this.panes_showing().contains(&id);
+                if this.active != Some(id) && shown != Some(id) && !in_row {
                     webview.read(cx).set_hidden(true);
                 }
             }

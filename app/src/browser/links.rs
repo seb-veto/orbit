@@ -697,6 +697,8 @@ impl BrowserWindow {
         match place(disposition, window.is_fullscreen() || self.is_agent()) {
             Place::Tab | Place::LittlePopup => {
                 let id = self.add_tab_under(tab_id, url.to_string(), profile);
+                // In Hale Deck a link from a pane opens in a pane beside it.
+                self.put_beside_pane(tab_id, id);
                 self.activate(id, window, cx);
             }
             Place::BackgroundTab => {
@@ -760,6 +762,7 @@ impl BrowserWindow {
                 if background {
                     cx.notify();
                 } else {
+                    self.put_beside_pane(tab_id, id);
                     self.activate(id, window, cx);
                 }
             }
