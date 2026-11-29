@@ -782,7 +782,7 @@ impl BrowserWindow {
     }
 
     /// What the card says about a report, its button, and whether that
-    /// button sends it rather than offer a mail.
+    /// button sends it rather than open an issue.
     fn render_crash_report(
         notice: &crate::crash::Notice,
         cx: &mut Context<Self>,
@@ -796,8 +796,8 @@ impl BrowserWindow {
         let (detail, send) = match summary {
             Some(summary) => (
                 // True to `crash::Summary` and `telemetry::base_properties`.
-                // Should it not go, the mail that opens instead is for the
-                // person to read before sending, as below.
+                // Should it not go, the issue that opens instead is for the
+                // person to read before filing, as below.
                 format!(
                     "Send a crash report so we can fix it? It says where in {name}'s code it \
                      crashed ({}) and which versions of {name} and macOS you have, and nothing \
@@ -812,7 +812,7 @@ impl BrowserWindow {
                             summary.clone(),
                             cx,
                             move |sent, cx| {
-                                // It was meant to go: offer the mail rather than lose it.
+                                // It was meant to go: offer the issue rather than lose it.
                                 if !sent {
                                     crate::crash_report::compose(Some(&log), cx);
                                 }
@@ -824,8 +824,9 @@ impl BrowserWindow {
                     .into_any_element(),
             ),
             None => (
-                "Report it by mail so we can fix it? The mail has the crash report attached, \
-                 for you to read before sending."
+                "Report it so we can fix it? Report opens a new issue on GitHub with what \
+                 crashed filled in, and shows the crash report to drag into it. Nothing is \
+                 filed until you press Submit."
                     .to_string(),
                 strip_button("crash-notice-report", "Report…", true)
                     .on_click(cx.listener(move |this, _, _, cx| {

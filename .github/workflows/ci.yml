@@ -91,6 +91,21 @@ jobs:
         if: github.event_name == 'push'
         run: python3 scripts/smoke_test.py --bundle "target/release-bundle/Rings.app" --out smoke/release
 
+      # A pull request's dev bundle, so the build can be tried on a Mac
+      # before it lands, in a profile of its own, with nothing to compile.
+      - name: Zip the dev bundle
+        if: github.event_name == 'pull_request'
+        run: ditto -c -k --keepParent target/bundle/orbit-browser.app orbit-browser-dev.zip
+
+      - name: Upload the dev bundle
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rings-dev-macOS
+          path: orbit-browser-dev.zip
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Upload the smoke test output
         if: always()
         uses: actions/upload-artifact@v4

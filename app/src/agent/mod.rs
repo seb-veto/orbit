@@ -14,8 +14,9 @@
 //! - [`page`]: reading a page and acting in it, over DevTools.
 //!
 //! What is built so far: the socket, the agent's window, the tools that work
-//! in it, and going into those of the person's spaces they have opened to
-//! agents. Taking over the person's own windows answers `not_yet`.
+//! in it, going into those of the person's spaces they have opened to
+//! agents, and taking over the person's window in front, while Settings ›
+//! Agents › Let agents use the tab I'm on is on.
 
 pub mod access;
 pub mod page;
@@ -49,8 +50,12 @@ struct Agent {
     /// never trusted.
     name: Option<String>,
     /// Its window, once it has opened something. It stays when the agent
-    /// leaves, so what it did can be looked at.
+    /// leaves, so what it did can be looked at. After `take_over`, the
+    /// person's own window instead, until `release`.
     window: Option<WindowHandle<crate::browser::BrowserWindow>>,
+    /// `window` is the person's own, taken over with their leave: the
+    /// Settings switch, which every call looks at again.
+    took_over: bool,
     /// The refs of its latest snapshot of each tab.
     refs: HashMap<u64, tools::TabRefs>,
     /// The person closed its window, which stops it for good.
@@ -208,6 +213,7 @@ fn receive(message: Inbound, cx: &mut App) {
                     replies,
                     name: None,
                     window: None,
+                    took_over: false,
                     refs: HashMap::new(),
                     stopped: false,
                     in_space: None,
@@ -394,6 +400,38 @@ pub fn space_levels(cx: &App) -> Value {
     Value::from(spaces)
 }
 
+/// Gives an agent the person's window `window` to work in, or, with `None`,
+/// lets go of the one it took over. Its refs were of other pages.
+pub(crate) fn note_take_over(
+    connection: u64,
+    window: Option<WindowHandle<crate::browser::BrowserWindow>>,
+    cx: &mut App,
+) {
+    if let Some(agent) = cx.global_mut::<Agents>().agents.get_mut(&connection) {
+        match window {
+            Some(window) => {
+                agent.window = Some(window);
+                agent.took_over = true;
+                agent.in_space = None;
+            }
+            None if agent.took_over => {
+                agent.window = None;
+                agent.took_over = false;
+            }
+            None => {}
+        }
+        agent.refs.clear();
+    }
+}
+
+/// Whether an agent is working in the person's own window.
+pub(crate) fn has_taken_over(connection: u64, cx: &App) -> bool {
+    cx.global::<Agents>()
+        .agents
+        .get(&connection)
+        .is_some_and(|agent| agent.took_over)
+}
+
 /// Notes which of the person's spaces an agent's window is now in, and on
 /// what terms: `None` for the Agents space.
 pub(crate) fn note_space(connection: u64, space: Option<(u64, Entry)>, cx: &mut App) {
@@ -416,6 +454,22 @@ pub(crate) fn check_space(connection: u64, cx: &mut App) -> Result<(), Error> {
         return Err(notice);
     }
     let (window, noted) = (agent.window, agent.in_space);
+    if agent.took_over {
+        // The person's own window, in whatever space they have it on: what
+        // lets the agent in is the switch, not the space's level.
+        return match crate::settings::current().agents_take_over {
+            true => Ok(()),
+            false => {
+                agent.window = None;
+                agent.took_over = false;
+                agent.refs.clear();
+                Err(Error::new(
+                    code::REFUSED,
+                    "Nothing was done: the person turned off letting agents use their tab, so                      you no longer have their window. Tell them what you were doing.",
+                ))
+            }
+        };
+    }
     let Some(window) = window else {
         return Ok(());
     };
@@ -495,6 +549,8 @@ fn lowered(space: u64, name: &str, level: Level, cx: &mut App) {
     let windows: Vec<(u64, WindowHandle<crate::browser::BrowserWindow>)> = agents
         .agents
         .iter()
+        // A window taken over is the person's own: its spaces are theirs.
+        .filter(|(_, agent)| !agent.took_over)
         .filter_map(|(connection, agent)| Some((*connection, agent.window?)))
         .collect();
     for (connection, window) in windows {

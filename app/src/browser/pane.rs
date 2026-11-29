@@ -70,6 +70,11 @@ pub(super) struct Pane {
     pill: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The shortcut that opens and closes the pane, as the menus write it.
     keys: SharedString,
+    /// Whether the pointer is over the pill, which then shows the shortcut.
+    /// Kept here, not as a hover style: a style that turns `display` on
+    /// under the pointer can flip between gpui's prepaint and paint of one
+    /// frame, and painting what was never prepainted panics.
+    pill_hovered: bool,
 }
 
 /// How wide the pane is drawn: as wanted, but never narrower than its
@@ -147,6 +152,7 @@ impl BrowserWindow {
             saving: None,
             pill: Rc::default(),
             keys: SharedString::default(),
+            pill_hovered: false,
         });
         let webview = self.build_webview(id, &url, None, !open, window, cx);
         // Its address is kept as it goes, for the next launch.
@@ -691,6 +697,7 @@ impl BrowserWindow {
             .as_ref()
             .map(|pane| pane.keys.clone())
             .unwrap_or_default();
+        let hovered = self.pane.as_ref().is_some_and(|pane| pane.pill_hovered);
         let label = SharedString::from(format!("Toggle Right Pane ({keys})"));
         let pill = div()
             .id(if open {
@@ -700,7 +707,6 @@ impl BrowserWindow {
             })
             .role(Role::Button)
             .aria_label(label)
-            .group("pane-pill")
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -716,20 +722,28 @@ impl BrowserWindow {
                 cx.stop_propagation();
                 this.toggle_pane(window, cx);
             }))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if let Some(pane) = this.pane.as_mut() {
+                    if pane.pill_hovered != *hovered {
+                        pane.pill_hovered = *hovered;
+                        cx.notify();
+                    }
+                }
+            }))
             .child(icon("planet", rgba(ink)))
             .when(!narrow, |pill| pill.child("Rings"))
-            .child(
-                div()
-                    .hidden()
-                    .group_hover("pane-pill", |hint| hint.flex())
-                    .text_size(px(11.))
-                    .text_color(rgba(if open {
-                        palette.on_accent
-                    } else {
-                        palette.text_dim
-                    }))
-                    .child(keys),
-            );
+            .when(hovered, |pill| {
+                pill.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgba(if open {
+                            palette.on_accent
+                        } else {
+                            palette.text_dim
+                        }))
+                        .child(keys),
+                )
+            });
         if open {
             pill.bg(rgba(palette.accent))
                 .hover(|style| style.opacity(0.9))
