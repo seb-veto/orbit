@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://docs.mergify.com/mergify-configuration-schema.json
+#
+# Merge queue for Rings. A pull request lands on main only after CI passes on
+# the result of merging it with the latest main, so a red change can't land.
+# Agents open a pull request and mark it ready; Mergify queues and merges it
+# once every check below is green. Add the do-not-merge label to hold one back.
+
+queue_rules:
+  - name: default
+    queue_conditions:
+      - base = main
+      - -draft
+      - label != do-not-merge
+      - check-success = rustfmt
+      - check-success = Smoke test script
+      - check-success = macOS (CEF backend)
+    merge_conditions:
+      - check-success = rustfmt
+      - check-success = Smoke test script
+      - check-success = macOS (CEF backend)
+
+pull_request_rules:
+  - name: Queue every ready pull request to main
+    conditions:
+      - base = main
+      - -draft
+      - label != do-not-merge
+    actions:
+      queue:
+        name: default
