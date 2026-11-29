@@ -11,6 +11,7 @@
 pub mod access;
 pub mod commands;
 mod crx;
+pub mod groups;
 pub mod identity;
 pub mod menus;
 mod updates;
@@ -384,41 +385,84 @@ fn rename_old_bridge(dir: &Path) -> Result<(), String> {
     fs::remove_dir_all(&old_bridge).map_err(|error| error.to_string())
 }
 
-/// The first line of a service worker's wrapper, which names the shim it
-/// loads. Chromium keeps a worker's scripts from when it was first installed,
-/// and looks at the rest again only when the worker's own file changes: a
-/// new shim has to change this line, or the worker keeps the old one.
-fn worker_stamp() -> String {
-    let digest = Sha256::digest(SHIM.as_bytes());
-    let hex: String = digest[..8]
+/// The shim version belongs in the worker URL as well as its contents.
+/// Chromium can reuse a registered worker's cached imports across launches,
+/// even after the wrapper on disk changes. A different script URL makes it
+/// register this browser's bridge without clearing the extension's storage.
+fn worker_hash(shim: &str) -> String {
+    Sha256::digest(shim.as_bytes())[..8]
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("// Orbit's bridge {hex}\n")
+        .collect()
 }
 
-/// Puts [`worker_stamp`] in an installed extension's worker wrapper.
+fn worker_stamp() -> String {
+    format!("// Orbit's bridge {}\n", worker_hash(SHIM))
+}
+
+fn worker_wrapper(shim: &str) -> String {
+    format!("orbit_worker_{}.js", worker_hash(shim))
+}
+
+/// Only the legacy wrapper and the exact generated filename format are ours.
+fn is_worker_wrapper(worker: &str) -> bool {
+    let Some(name) = Path::new(worker).file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    name == WORKER_WRAPPER
+        || name
+            .strip_prefix("orbit_worker_")
+            .and_then(|name| name.strip_suffix(".js"))
+            .is_some_and(|hash| {
+                hash.len() == 16
+                    && hash
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
+}
+
+/// Moves only the generated wrapper to the current bridge's script URL.
 fn restamp_worker(dir: &Path) -> Result<(), String> {
-    let manifest = read_manifest(dir)?;
+    restamp_worker_with_shim(dir, SHIM)
+}
+
+fn restamp_worker_with_shim(dir: &Path, shim: &str) -> Result<(), String> {
+    let mut manifest = read_manifest(dir)?;
     // `get`: indexing a map by a key it lacks panics, and an extension need
     // not have a background at all.
     let Some(worker) = manifest
         .get("background")
         .and_then(|background| background["service_worker"].as_str())
         .and_then(manifest_path)
-        .filter(|worker| Path::new(worker).file_name() == Some(WORKER_WRAPPER.as_ref()))
+        .filter(|worker| is_worker_wrapper(worker))
     else {
         return Ok(());
     };
-    let path = dir.join(worker);
-    let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    let old_path = dir.join(&worker);
+    let text = fs::read_to_string(&old_path).map_err(|error| error.to_string())?;
     let body = match text.strip_prefix("// Orbit's bridge ") {
         Some(rest) => rest.split_once('\n').map_or("", |(_, body)| body),
         None => &text,
     };
-    let stamped = format!("{}{body}", worker_stamp());
-    if stamped != text {
-        fs::write(&path, stamped).map_err(|error| error.to_string())?;
+    let stamped = format!("// Orbit's bridge {}\n{body}", worker_hash(shim));
+    // Keep the same directory: a classic worker's relative importScripts
+    // resolves against the wrapper URL, not against the imported vendor file.
+    let wrapper = Path::new(&worker).with_file_name(worker_wrapper(shim));
+    let path = dir.join(&wrapper);
+    if !fs::read(&path).is_ok_and(|on_disk| on_disk == stamped.as_bytes()) {
+        crate::prefs::write_atomic(&path, stamped.as_bytes()).map_err(|error| error.to_string())?;
+    }
+    if wrapper != Path::new(&worker) {
+        // Publish the new URL only after its file is complete. No permission,
+        // vendor version, key, original manifest or extension data changes.
+        manifest["background"]["service_worker"] = wrapper.to_string_lossy().into_owned().into();
+        crate::prefs::write_atomic(
+            &dir.join("manifest.json"),
+            Value::Object(manifest).to_string().as_bytes(),
+        )
+        .map_err(|error| error.to_string())?;
+        // Chromium may still start the previous registered URL until the new
+        // worker activates. Keep that generated file available during handoff.
     }
     Ok(())
 }
@@ -1131,7 +1175,7 @@ fn add_bridge(dir: &Path, key: Option<&str>) -> Result<(), String> {
                 format!("importScripts('/{BRIDGE_DIR}/shim.js', '/{worker}');\n")
             };
             let wrapper = format!("{}{wrapper}", worker_stamp());
-            let wrapper_path = Path::new(&worker).with_file_name(WORKER_WRAPPER);
+            let wrapper_path = Path::new(&worker).with_file_name(worker_wrapper(SHIM));
             fs::write(dir.join(&wrapper_path), wrapper).map_err(|error| error.to_string())?;
             background.insert(
                 "service_worker".into(),
@@ -1788,14 +1832,16 @@ mod tests {
         let manifest = read_manifest(&dir).unwrap();
         assert_eq!(
             manifest["background"]["service_worker"],
-            "js/orbit_worker.js"
+            format!("js/{}", worker_wrapper(SHIM))
         );
         assert_eq!(manifest["host_permissions"], json!(["<all_urls>"]));
         assert_eq!(manifest["key"], "KEY");
         assert!(!manifest.contains_key("update_url"));
-        assert!(fs::read_to_string(dir.join("js/orbit_worker.js"))
-            .unwrap()
-            .contains("'/js/sw.js'"));
+        assert!(
+            fs::read_to_string(dir.join("js").join(worker_wrapper(SHIM)))
+                .unwrap()
+                .contains("'/js/sw.js'")
+        );
         assert!(fs::read_to_string(dir.join("p.html"))
             .unwrap()
             .contains("shim.js"));
@@ -1812,7 +1858,7 @@ mod tests {
         )
         .unwrap();
         add_bridge(&dir, None).unwrap();
-        let wrapper = fs::read_to_string(dir.join("orbit_worker.js")).unwrap();
+        let wrapper = fs::read_to_string(dir.join(worker_wrapper(SHIM))).unwrap();
         let imports = wrapper.strip_prefix(&worker_stamp()).unwrap();
         assert!(imports.starts_with("import '/orbit_bridge/shim.js';"));
         fs::remove_dir_all(&dir).ok();
@@ -2447,7 +2493,7 @@ mod tests {
             SHIM
         );
         assert_eq!(
-            fs::read_to_string(dir.join("bg/orbit_worker.js")).unwrap(),
+            fs::read_to_string(dir.join("bg").join(worker_wrapper(SHIM))).unwrap(),
             format!(
                 "{}import '/orbit_bridge/shim.js';\nimport '/bg/x.js';\n",
                 worker_stamp()
@@ -2455,7 +2501,7 @@ mod tests {
         );
         assert_eq!(
             read_manifest(&dir).unwrap()["background"]["service_worker"],
-            "bg/orbit_worker.js"
+            format!("bg/{}", worker_wrapper(SHIM))
         );
         // Only the tag the bridge put there, not what the page says itself.
         assert_eq!(
@@ -2494,7 +2540,7 @@ mod tests {
         rename_old_bridge(&classic).unwrap();
         restamp_worker(&classic).unwrap();
         assert_eq!(
-            fs::read_to_string(classic.join("orbit_worker.js")).unwrap(),
+            fs::read_to_string(classic.join(worker_wrapper(SHIM))).unwrap(),
             format!(
                 "{}importScripts('/orbit_bridge/shim.js', '/sw.js');\n",
                 worker_stamp()
@@ -2527,33 +2573,145 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_wrapper_names_the_shim_it_loads() {
-        let dir = scratch("stamp");
-        fs::write(
-            dir.join("manifest.json"),
-            r#"{"background":{"service_worker":"bg/orbit_worker.js","type":"module"}}"#,
-        )
-        .unwrap();
+    fn a_legacy_worker_gets_a_new_url_without_changing_vendor_files_or_permissions() {
+        let dir = scratch("worker-upgrade");
+        let mut manifest = json!({
+            "manifest_version": 3,
+            "name": "Installed extension",
+            "version": "1.0.109",
+            "key": "existing-public-key",
+            "permissions": ["storage", "debugger"],
+            "host_permissions": ["https://example.com/*"],
+            "optional_permissions": ["tabs"],
+            "background": {"service_worker": "bg/orbit_worker.js", "type": "module"}
+        });
+        fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        let original = r#"{"background":{"service_worker":"bg/vendor.js"}}"#;
+        fs::write(dir.join(MANIFEST_BACKUP), original).unwrap();
         fs::create_dir_all(dir.join("bg")).unwrap();
-        let imports = "import '/orbit_bridge/shim.js';\nimport '/bg/x.js';\n";
-        fs::write(dir.join("bg/orbit_worker.js"), imports).unwrap();
-        restamp_worker(&dir).unwrap();
-        let once = fs::read_to_string(dir.join("bg/orbit_worker.js")).unwrap();
-        assert_eq!(once, format!("{}{imports}", worker_stamp()));
-        // An older stamp is replaced, not stacked.
+        let vendor = "globalThis.vendorWasNotRewritten = true;\n";
+        fs::write(dir.join("bg/vendor.js"), vendor).unwrap();
+        let imports = "import '/orbit_bridge/shim.js';\nimport '/bg/vendor.js';\n";
         fs::write(
             dir.join("bg/orbit_worker.js"),
-            format!("// Orbit's bridge 00\n{imports}"),
+            format!("// Orbit's bridge 0000000000000000\n{imports}"),
         )
         .unwrap();
+
         restamp_worker(&dir).unwrap();
+        let wrapper = format!("bg/{}", worker_wrapper(SHIM));
+        manifest["background"]["service_worker"] = wrapper.clone().into();
+        assert_eq!(Value::Object(read_manifest(&dir).unwrap()), manifest);
+        assert_eq!(
+            fs::read_to_string(dir.join(MANIFEST_BACKUP)).unwrap(),
+            original
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("bg/vendor.js")).unwrap(),
+            vendor
+        );
         assert_eq!(
             fs::read_to_string(dir.join("bg/orbit_worker.js")).unwrap(),
-            once
+            format!("// Orbit's bridge 0000000000000000\n{imports}")
         );
-        // One with no background has nothing to stamp.
+        assert_eq!(
+            fs::read_to_string(dir.join(&wrapper)).unwrap(),
+            format!("{}{imports}", worker_stamp())
+        );
+
+        // The second launch keeps the URL and does not touch either file.
+        let manifest_before = fs::read(dir.join("manifest.json")).unwrap();
+        let manifest_time = fs::metadata(dir.join("manifest.json"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        let worker_time = fs::metadata(dir.join(&wrapper))
+            .unwrap()
+            .modified()
+            .unwrap();
+        restamp_worker(&dir).unwrap();
+        assert_eq!(
+            fs::read(dir.join("manifest.json")).unwrap(),
+            manifest_before
+        );
+        assert_eq!(
+            fs::metadata(dir.join("manifest.json"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            manifest_time
+        );
+        assert_eq!(
+            fs::metadata(dir.join(&wrapper))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            worker_time
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_future_bridge_replaces_the_generated_url_and_keeps_classic_imports_relative() {
+        let dir = scratch("worker-future");
+        fs::create_dir_all(dir.join("js")).unwrap();
+        let old = format!("js/{}", worker_wrapper(SHIM));
+        let manifest = json!({"background":{"service_worker":old}});
+        fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        let imports = "importScripts('/orbit_bridge/shim.js', '/js/vendor.js');\n";
+        fs::write(dir.join(&old), format!("{}{imports}", worker_stamp())).unwrap();
+
+        let future_shim = "// The bridge in a later browser release.\n";
+        restamp_worker_with_shim(&dir, future_shim).unwrap();
+        let new = format!("js/{}", worker_wrapper(future_shim));
+        assert_ne!(old, new);
+        assert_eq!(
+            read_manifest(&dir).unwrap()["background"]["service_worker"],
+            new
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join(&old)).unwrap(),
+            format!("{}{imports}", worker_stamp())
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join(&new)).unwrap(),
+            format!("// Orbit's bridge {}\n{imports}", worker_hash(future_shim))
+        );
+        restamp_worker_with_shim(&dir, future_shim).unwrap();
+        assert_eq!(
+            read_manifest(&dir).unwrap()["background"]["service_worker"],
+            new
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn refreshing_the_bridge_leaves_vendor_workers_and_no_worker_unchanged() {
+        let dir = scratch("worker-vendor");
+        for worker in [
+            "vendor.js",
+            "orbit_worker_custom.js",
+            "orbit_worker_0000.js",
+        ] {
+            let manifest = json!({"background":{"service_worker":worker}}).to_string();
+            fs::write(dir.join("manifest.json"), &manifest).unwrap();
+            fs::write(dir.join(worker), "// vendor worker\n").unwrap();
+            restamp_worker(&dir).unwrap();
+            assert_eq!(
+                fs::read_to_string(dir.join("manifest.json")).unwrap(),
+                manifest
+            );
+            assert_eq!(
+                fs::read_to_string(dir.join(worker)).unwrap(),
+                "// vendor worker\n"
+            );
+        }
         fs::write(dir.join("manifest.json"), r#"{"name":"x"}"#).unwrap();
         restamp_worker(&dir).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("manifest.json")).unwrap(),
+            r#"{"name":"x"}"#
+        );
         fs::remove_dir_all(&dir).ok();
     }
 }

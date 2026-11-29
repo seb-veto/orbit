@@ -689,34 +689,101 @@ impl Hub {
         }
     }
 
-    /// `runtime.getContexts` for what Chromium takes for ordinary tabs here:
-    /// extensions use it to tell whether their popup or panel is open.
+    /// Only browser-owned auxiliary pages can lose Chromium's synthetic tab
+    /// identity. A normal extension tab can have the same URL, so its actual
+    /// DevTools target and Chromium tab id must match as well.
+    pub(super) fn sender_context(&self, extension: &str, sender: &Value, cx: &App) -> Value {
+        let contexts = self.page_contexts(extension, cx);
+        if let Some(context) = contexts
+            .iter()
+            .find(|context| auxiliary_sender_matches(extension, sender, context))
+        {
+            return context.clone();
+        }
+        // A new container may exist before Chromium reports its native tab ID.
+        // Ask the shim to retry, without granting auxiliary status until the
+        // real ID matches. A same-URL ordinary tab still fails the final check.
+        if contexts.iter().any(|context| {
+            context["nativeTabId"].is_null()
+                && auxiliary_sender_document_matches(extension, sender, context)
+        }) {
+            json!({"pending": true})
+        } else {
+            Value::Null
+        }
+    }
+
+    pub(super) fn has_auxiliary_page_without_tab_id(&self, cx: &App) -> bool {
+        let unknown = |page: &Entity<Webview>| {
+            page.read(cx)
+                .target_id()
+                .is_some_and(|target| !self.tab_ids.contains_key(&target))
+        };
+        self.popup
+            .as_ref()
+            .is_some_and(|popup| unknown(&popup.page))
+            || self.panels.values().any(|panel| unknown(&panel.page))
+    }
+
+    /// Metadata for native extension contexts. The shim joins this to
+    /// Chromium's getContexts by native tab identity, retaining the native
+    /// documentId/contextId instead of classifying any page with the same URL.
     pub(super) fn page_contexts(&self, extension: &str, cx: &App) -> Vec<Value> {
-        let context = |kind: &str, page: &Entity<Webview>| {
-            let url = page.read(cx).url();
+        let context = |kind: &str, window_id: i64, page: &Entity<Webview>| {
+            let page = page.read(cx);
+            let url = page.url();
+            let target = page.target_id();
+            let native_tab = target.as_ref().and_then(|id| self.tab_ids.get(id));
             json!({
-                "contextId": "",
                 "contextType": kind,
                 "documentOrigin": access::origin(&url),
                 "documentUrl": url,
                 "frameId": 0,
                 "incognito": false,
                 "tabId": -1,
-                "windowId": -1,
+                "windowId": window_id,
+                "nativeTabId": native_tab,
             })
         };
         let popup = self
             .popup
             .as_ref()
             .filter(|popup| popup.extension == extension)
-            .map(|popup| context("POPUP", &popup.page));
+            .map(|popup| context("POPUP", popup.owner_window, &popup.page));
         let panels = self
             .panels
-            .values()
-            .filter(|panel| panel.extension == extension)
-            .map(|panel| context("SIDE_PANEL", &panel.page));
+            .iter()
+            .filter(|(_, panel)| panel.extension == extension)
+            .map(|(window, panel)| context("SIDE_PANEL", *window, &panel.page));
         popup.into_iter().chain(panels).collect()
     }
+}
+
+/// The caller passes browser-supplied MessageSender fields, but the bridge
+/// still accepts only a registered auxiliary container's actual tab and URL.
+fn auxiliary_sender_matches(extension: &str, sender: &Value, context: &Value) -> bool {
+    context["nativeTabId"].as_i64() == sender["tabId"].as_i64()
+        && auxiliary_sender_document_matches(extension, sender, context)
+}
+
+fn auxiliary_sender_document_matches(extension: &str, sender: &Value, context: &Value) -> bool {
+    if sender["tabId"].as_i64().filter(|tab| *tab >= 0).is_none() {
+        return false;
+    }
+    let Some(url) = context["documentUrl"].as_str() else {
+        return false;
+    };
+    let top = sender["topLevelUrl"]
+        .as_str()
+        .or_else(|| sender["url"].as_str());
+    let document = sender["documentId"].as_str().unwrap_or_default();
+    matches!(
+        context["contextType"].as_str(),
+        Some("SIDE_PANEL" | "POPUP")
+    ) && url.starts_with(&format!("chrome-extension://{extension}/"))
+        && top == Some(url)
+        && !document.is_empty()
+        && document.len() <= 128
 }
 
 /// A page in a plain window of its own. It has the usual title bar, which is
@@ -904,5 +971,31 @@ mod tests {
             window_title("chrome-extension://abc/notification.html", "MetaMask"),
             "MetaMask"
         );
+    }
+    #[test]
+    fn auxiliary_sender_needs_the_real_container_not_just_its_url() {
+        let context = json!({"contextType":"SIDE_PANEL", "nativeTabId":7,
+            "documentUrl":"chrome-extension://abc/panel.html", "windowId":1});
+        let sender = json!({"tabId":7, "documentId":"native-document",
+            "url":"https://allowed.example/iframe", "topLevelUrl":"chrome-extension://abc/panel.html"});
+        assert!(auxiliary_sender_matches("abc", &sender, &context));
+        let mut pending = context.clone();
+        pending["nativeTabId"] = Value::Null;
+        assert!(auxiliary_sender_document_matches("abc", &sender, &pending));
+        assert!(!auxiliary_sender_matches("abc", &sender, &pending));
+        let mut ordinary = sender.clone();
+        ordinary["tabId"] = 8.into();
+        assert!(!auxiliary_sender_matches("abc", &ordinary, &context));
+        assert!(!auxiliary_sender_matches("other", &sender, &context));
+        let mut navigated = context.clone();
+        navigated["documentUrl"] = "https://allowed.example/iframe".into();
+        assert!(!auxiliary_sender_matches("abc", &sender, &navigated));
+        let mut missing_document = sender.clone();
+        missing_document["documentId"] = Value::Null;
+        assert!(!auxiliary_sender_matches(
+            "abc",
+            &missing_document,
+            &context
+        ));
     }
 }

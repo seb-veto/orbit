@@ -46,6 +46,7 @@ use crate::{
         self,
         access::{self, Access},
         commands::Command,
+        groups::Groups,
         Info, Staged,
     },
     style::*,
@@ -149,6 +150,8 @@ enum Offer {
 
 struct OpenPopup {
     extension: String,
+    /// The normal window whose toolbar opened this popup.
+    owner_window: i64,
     window: WindowHandle<PopupWindow>,
     page: Entity<Webview>,
 }
@@ -231,6 +234,8 @@ pub(crate) struct Hub {
     disabled: Vec<Disabled>,
     windows: Vec<(i64, WindowHandle<BrowserWindow>)>,
     seen: Snapshot,
+    /// Profile-owned groups for Chromium pages with no native tab strip.
+    groups: Groups,
     badges: HashMap<(String, Option<i64>), Badge>,
     popup_pages: HashMap<(String, Option<i64>), String>,
     popup: Option<OpenPopup>,
@@ -1149,6 +1154,7 @@ impl Hub {
             Ok(Outcome::Pending) => {}
             Err(error) => self.reply(extension, &call.id, Err(error), cx),
         }
+        self.send_group_events(cx);
         self.schedule_sync(cx);
     }
 
@@ -1179,7 +1185,10 @@ impl Hub {
     }
 
     /// A tab, the way this extension is allowed to have it.
-    fn tab_seen_by(&self, extension: &str, tab: Value) -> Value {
+    fn tab_seen_by(&self, extension: &str, mut tab: Value) -> Value {
+        if let Some(id) = tab["id"].as_i64() {
+            tab["groupId"] = self.groups.group_id(id).into();
+        }
         access::tab_for(
             &self.access_of(extension),
             &self.granted_tabs(extension),
@@ -1292,6 +1301,12 @@ impl Hub {
                 Err(format!("This extension does not have {permission}"))
             }
         };
+        if call.method == "tabs.group"
+            || call.method == "tabs.ungroup"
+            || call.method.starts_with("tabGroups.")
+        {
+            self.groups.reconcile(&self.snapshot(cx).tabs);
+        }
         match call.method.as_str() {
             "state" => {
                 let snapshot = self.snapshot(cx);
@@ -1323,6 +1338,39 @@ impl Hub {
                 let id = first.as_i64().ok_or("no tab id")?;
                 self.update_tab(extension, id, second, cx)
                     .map(Outcome::Done)
+            }
+            "tabs.group" => {
+                let snapshot = self.snapshot(cx);
+                self.groups
+                    .group(first, &snapshot.tabs, Some(snapshot.focused))
+                    .map(Outcome::Done)
+            }
+            "tabs.ungroup" => {
+                let snapshot = self.snapshot(cx);
+                self.groups
+                    .ungroup(first, &snapshot.tabs)
+                    .map(Outcome::Done)
+            }
+            "tabGroups.get" => {
+                needs("tabGroups")?;
+                self.groups
+                    .get(first.as_i64().ok_or("No tab group id")?)
+                    .map(Outcome::Done)
+            }
+            "tabGroups.query" => {
+                needs("tabGroups")?;
+                let focused = self.snapshot(cx).focused;
+                self.groups.query(first, Some(focused)).map(Outcome::Done)
+            }
+            "tabGroups.update" => {
+                needs("tabGroups")?;
+                self.groups
+                    .update(first.as_i64().ok_or("No tab group id")?, second)
+                    .map(Outcome::Done)
+            }
+            "tabGroups.move" => {
+                needs("tabGroups")?;
+                Err("Moving tab groups is not supported by Rings yet".into())
             }
             "tabs.captureVisibleTab" => self.capture_tab(extension, &call.id, first, second, cx),
             "windows.create" => self.create_window(extension, first, cx),
@@ -1390,6 +1438,10 @@ impl Hub {
                 done(Value::Null)
             }
             "runtime.contexts" => done(self.page_contexts(extension, cx).into()),
+            "runtime.senderContext" => {
+                self.request_tab_ids(cx);
+                done(self.sender_context(extension, first, cx))
+            }
             "page.close" => {
                 self.close_page(extension, first.as_i64(), second.as_str(), cx);
                 done(Value::Null)
@@ -1692,6 +1744,11 @@ impl Hub {
             snapshot.windows.push(window);
         }
         self.add_page_windows(&mut snapshot, cx);
+        for tab in &mut snapshot.tabs {
+            if let Some(id) = tab["id"].as_i64() {
+                tab["groupId"] = self.groups.group_id(id).into();
+            }
+        }
         snapshot
     }
 
@@ -1748,7 +1805,8 @@ impl Hub {
             handle.read(cx).is_ok_and(|browser| {
                 browser.has_page_without_tab_id(self.profile.as_deref(), &self.tab_ids, cx)
             })
-        }) || self.has_page_window_without_tab_id(cx);
+        }) || self.has_page_window_without_tab_id(cx)
+            || self.has_auxiliary_page_without_tab_id(cx);
         if unknown {
             if let Some((core, _)) = &self.core {
                 core.read(cx).eval("window.__orbitTargets?.()");
@@ -1775,7 +1833,14 @@ impl Hub {
             }));
         }
         self.answer_later(cx);
-        let now = self.snapshot(cx);
+        let mut now = self.snapshot(cx);
+        self.groups.reconcile(&now.tabs);
+        self.send_group_events(cx);
+        for tab in &mut now.tabs {
+            if let Some(id) = tab["id"].as_i64() {
+                tab["groupId"] = self.groups.group_id(id).into();
+            }
+        }
         if now == self.seen {
             return;
         }
@@ -1791,6 +1856,16 @@ impl Hub {
                 };
                 let script = format!("window.__orbitEvent?.({}, {args})", Value::from(name));
                 extension.host.read(cx).eval(&script);
+            }
+        }
+    }
+
+    fn send_group_events(&mut self, cx: &App) {
+        for event in self.groups.take_events() {
+            for extension in &self.extensions {
+                if extension.info.access.has("tabGroups") {
+                    self.send_event(&extension.id, event.name, event.args.clone(), cx);
+                }
             }
         }
     }
@@ -1880,6 +1955,7 @@ impl Hub {
         cx: &mut Context<Self>,
     ) {
         self.close_popup(cx);
+        let owner_window = self.focused_window(cx).map_or(-1, |(id, _)| id);
         let Some(page) = access::own_page(extension, page) else {
             log::warn!("{extension} asked for a popup outside itself");
             log::debug!("the popup it asked for was {page}");
@@ -1927,6 +2003,7 @@ impl Hub {
             (Ok(window), Some(page)) => {
                 self.popup = Some(OpenPopup {
                     extension: extension.to_string(),
+                    owner_window,
                     window,
                     page,
                 })
@@ -2369,7 +2446,15 @@ fn changes(old: &Snapshot, new: &Snapshot) -> Vec<(&'static str, Value)> {
             continue;
         };
         let mut change = serde_json::Map::new();
-        for key in ["url", "title", "status", "pinned", "audible", "mutedInfo"] {
+        for key in [
+            "url",
+            "title",
+            "status",
+            "pinned",
+            "audible",
+            "mutedInfo",
+            "groupId",
+        ] {
             if tab[key] != seen[key] {
                 change.insert(key.into(), tab[key].clone());
             }
