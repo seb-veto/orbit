@@ -1007,10 +1007,13 @@ impl BrowserWindow {
                         match (bar, gpui::Keystroke::parse(key)) {
                             (Some(bar), Ok(keystroke)) => {
                                 log::info!("ORBIT_DEV_COMMAND_BAR_KEYS: pressing {key}");
-                                cx.update_window(bar, |_, window, cx| {
+                                let pressed = cx.update_window(bar, |_, window, cx| {
                                     window.dispatch_keystroke(keystroke, cx);
-                                })
-                                .ok();
+                                });
+                                // The bar has closed: nothing left to press.
+                                if pressed.is_err() {
+                                    break;
+                                }
                             }
                             (None, _) => log::warn!("ORBIT_DEV_COMMAND_BAR_KEYS: no bar"),
                             (_, Err(error)) => {
@@ -2933,6 +2936,7 @@ impl BrowserWindow {
                 }
             }
             CommandBarEvent::SwitchToTab(id) => self.activate(*id, window, cx),
+            CommandBarEvent::DuplicateTab(id) => self.duplicate_tab(*id, window, cx),
             CommandBarEvent::CopyAnswer(answer) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(answer.clone()));
                 self.show_toast(format!("Copied {answer}"), cx);
@@ -3402,7 +3406,8 @@ impl BrowserWindow {
     /// Windowed, it leaves room for the traffic lights and keeps every button
     /// on the right. Fullscreen has no traffic lights, so the sidebar toggle
     /// takes their place on the left. While the right pane is closed, the
-    /// button that brings it out comes last, if there is room for it.
+    /// button that brings it out comes last, if there is room for it; if
+    /// not, it goes in the footer, on the left.
     fn render_titlebar(&self, layout: SidebarLayout, cx: &mut Context<Self>) -> impl IntoElement {
         let strip = div()
             .flex()
@@ -3413,9 +3418,9 @@ impl BrowserWindow {
             // on the traffic lights.
             .h(px(TITLEBAR_HEIGHT - 2. * self.sidebar_inset))
             .on_mouse_down(MouseButton::Left, window_drag_handle);
-        let pane_button = self.render_sidebar_pane_button(cx).filter(|_| {
-            titlebar_fits_pane_button(layout, self.visible_sidebar_width, self.sidebar_inset)
-        });
+        let pane_button = self
+            .render_sidebar_pane_button(cx)
+            .filter(|_| self.pane_button_in_titlebar(layout));
         match layout {
             SidebarLayout::Fullscreen => strip
                 .child(self.render_sidebar_toggle(cx))
@@ -3429,6 +3434,12 @@ impl BrowserWindow {
                 .child(self.render_nav_buttons(cx))
                 .children(pane_button),
         }
+    }
+
+    /// Whether the right pane's button goes in the strip at the top of the
+    /// sidebar, rather than in its footer.
+    fn pane_button_in_titlebar(&self, layout: SidebarLayout) -> bool {
+        titlebar_fits_pane_button(layout, self.visible_sidebar_width, self.sidebar_inset)
     }
 
     /// The text of a field being edited, with a caret, or with the whole text
@@ -4029,7 +4040,7 @@ impl BrowserWindow {
             .children(self.render_downloads(cx))
             .children(self.render_sharing(cx))
             .children(self.render_media_controls(cx))
-            .child(self.render_space_switcher(cx))
+            .child(self.render_space_switcher(layout, cx))
             .children(self.render_tab_menu(cx))
             .children(self.render_folder_menu(cx))
             .children(self.render_extensions_menu(cx))
@@ -4229,7 +4240,7 @@ impl BrowserWindow {
     /// The bottom of the sidebar: one icon per space and a button to add one.
     /// Dropping a tab on a space's icon moves the tab there. Over a windowed
     /// page, which toasts cannot float on, toasts show here for a moment.
-    fn render_space_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_space_switcher(&self, layout: SidebarLayout, cx: &mut Context<Self>) -> AnyElement {
         if let Some(toast) = self.toast.clone().filter(|_| self.page_is_windowed(cx)) {
             return div()
                 .flex()
@@ -4242,6 +4253,13 @@ impl BrowserWindow {
                 .child(toast)
                 .into_any_element();
         }
+        // The right pane's button, when the strip at the top of the sidebar
+        // has no room for it: at the left edge, as the add button is at the
+        // right.
+        let pane_button = self
+            .render_sidebar_pane_button(cx)
+            .filter(|_| !self.pane_button_in_titlebar(layout))
+            .map(|button| div().absolute().left_0().child(button));
         let spaces = self.spaces.iter().enumerate().map(|(index, space)| {
             let selected = index == self.current;
             div()
@@ -4334,6 +4352,7 @@ impl BrowserWindow {
                     .aria_label("New Space"),
                 ),
             )
+            .children(pane_button)
             .children(
                 self.space_menu
                     .map(|index| self.render_space_menu(index, cx)),

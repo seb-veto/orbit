@@ -738,8 +738,8 @@ impl BrowserWindow {
     /// at the top of the sidebar, beside back, forward and reload. It used
     /// to float over the page's top right corner, where it hid whatever the
     /// page keeps there (a close button, a menu); nothing of Rings's sits
-    /// on the page now. The shortcut and the menu item still work when the
-    /// sidebar has no room for it.
+    /// on the page now. Where that strip has no room for it, it goes in the
+    /// sidebar's footer instead.
     pub(super) fn render_sidebar_pane_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pane = self.pane.as_ref()?;
         if pane.open || self.is_page_fullscreen() || self.onboarding {

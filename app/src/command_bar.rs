@@ -84,6 +84,9 @@ pub enum CommandBarEvent {
         new_tab: bool,
     },
     SwitchToTab(u64),
+    /// Open this tab's page again in a new tab, as Duplicate Tab does: in
+    /// the tab's own space and profile, beside it. Cmd-Enter on its row.
+    DuplicateTab(u64),
     /// Put this answer to a sum on the clipboard.
     CopyAnswer(String),
     /// A browser action, from the table in `actions.rs`.
@@ -309,8 +312,8 @@ fn asks_engine(query: &str, chosen: &settings::Settings, private_window: bool) -
 
 /// What choosing a row does. `new_tab` is whether the bar opened for a new
 /// tab (Cmd-T) or for this one (Cmd-L). `in_new_tab` is Cmd-Enter: the row
-/// goes to a new tab whichever it was, and an open tab is opened again in a
-/// new one rather than switched to.
+/// goes to a new tab whichever it was, and an open tab is duplicated rather
+/// than switched to, so the copy keeps the tab's space and profile.
 fn outcome(suggestion: Suggestion, new_tab: bool, in_new_tab: bool) -> CommandBarEvent {
     let new_tab = new_tab || in_new_tab;
     match suggestion {
@@ -321,10 +324,7 @@ fn outcome(suggestion: Suggestion, new_tab: bool, in_new_tab: bool) -> CommandBa
             url: settings::current().engine().url(&query),
             new_tab,
         },
-        Suggestion::Tab(tab) if in_new_tab => CommandBarEvent::Open {
-            url: tab.url,
-            new_tab: true,
-        },
+        Suggestion::Tab(tab) if in_new_tab => CommandBarEvent::DuplicateTab(tab.id),
         Suggestion::Tab(tab) => CommandBarEvent::SwitchToTab(tab.id),
         Suggestion::Answer(answer) => CommandBarEvent::CopyAnswer(answer),
         Suggestion::Archived(tab) => CommandBarEvent::Open {
@@ -814,7 +814,10 @@ impl CommandBar {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.choose(index, false, cx)))
+            // Cmd-click is Cmd-Enter.
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                this.choose(index, event.modifiers().platform, cx)
+            }))
             .child(
                 div()
                     .flex()
@@ -1312,7 +1315,7 @@ mod tests {
     }
 
     #[test]
-    fn cmd_enter_on_an_open_tab_opens_it_again_in_a_new_tab() {
+    fn cmd_enter_on_an_open_tab_duplicates_it() {
         let tab = Suggestion::Tab(TabEntry {
             id: 7,
             title: "statefs.ai — shared memory for AI agents".into(),
@@ -1330,10 +1333,16 @@ mod tests {
             outcome(tab.clone(), false, false),
             CommandBarEvent::SwitchToTab(7)
         ));
-        assert_eq!(
-            opens(outcome(tab, false, true)),
-            Some(("https://statefs.ai/".to_string(), true))
-        );
+        // Cmd-Enter opens it again in a new tab, as Duplicate Tab does, so
+        // the copy keeps the tab's space and profile.
+        assert!(matches!(
+            outcome(tab.clone(), false, true),
+            CommandBarEvent::DuplicateTab(7)
+        ));
+        assert!(matches!(
+            outcome(tab, true, true),
+            CommandBarEvent::DuplicateTab(7)
+        ));
     }
 
     #[test]
