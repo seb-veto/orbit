@@ -415,6 +415,15 @@ TARGET_PAGE = """<!doctype html>
 <body>Target page</body>
 """
 
+# What Rings's right pane opens in the smoke test, in place of Claude: the
+# app is pointed at it through ui-preferences.json before it first starts.
+PANE_PATH = "/pane"
+PANE_PAGE = """<!doctype html>
+<meta charset="utf-8">
+<title>Rings pane</title>
+<body>The right pane</body>
+"""
+
 OPENER_PAGE = """<!doctype html>
 <meta charset="utf-8">
 <title>Popup</title>
@@ -513,6 +522,8 @@ class SiteHandler(http.server.BaseHTTPRequestHandler):
             self._send(200, TARGET_PAGE.encode())
         elif path == "/opener":
             self._send(200, OPENER_PAGE.encode())
+        elif path == PANE_PATH:
+            self._send(200, PANE_PAGE.encode())
         elif path == "/article":
             self._send(200, ARTICLE_PAGE.encode())
         elif path == "/document.pdf":
@@ -602,7 +613,7 @@ class TestSite:
 # Orbit's own files. The names and shapes are from app/src/session.rs,
 # app/src/prefs.rs and app/src/settings.rs.
 
-SUPPORT_DIR = "Library/Application Support/Orbit Browser"
+SUPPORT_DIR = "Library/Application Support/Rings"
 EXTENSIONS_DIR = "Extensions"
 SESSION_FILE = "session.json"
 PREFS_FILE = "ui-preferences.json"
@@ -737,10 +748,18 @@ def http_json(port, path, timeout=5):
         connection.close()
 
 
+def is_pane(target):
+    """The right pane's page, which no check takes for a tab."""
+    url = target.get("url", "")
+    return target.get("type") == "page" and urllib.parse.urlsplit(url).path == PANE_PATH
+
+
 def is_page(target):
     url = target.get("url", "")
-    return target.get("type") == "page" and not url.startswith(
-        ("chrome-extension://", "devtools://")
+    return (
+        target.get("type") == "page"
+        and not url.startswith(("chrome-extension://", "devtools://"))
+        and not is_pane(target)
     )
 
 
@@ -1010,6 +1029,17 @@ class Context:
             raise Failed(f"{path} did not load: {answer['errorText']}")
         return page
 
+    def pane_target(self, timeout=10, url=None):
+        """The right pane's page, at `url` if given."""
+
+        def find():
+            for target in self.targets():
+                if is_pane(target) and url in (None, target.get("url")):
+                    return target
+            return None
+
+        return wait_until(find, timeout, 0.2)
+
     def new_target(self, part_of_url, timeout=6):
         def find():
             for target in self.targets():
@@ -1082,6 +1112,22 @@ def check_webdriver(ctx):
     if value:
         raise Failed("navigator.webdriver is true, sign-in checks will flag it")
     return "false"
+
+
+@check("pane-first-launch", "The right pane opens its page at launch")
+def check_pane_first_launch(ctx):
+    if not ctx.app:
+        raise Unavailable("an attached browser was not started with the pane's address")
+    url = ctx.app.pane_url
+    target = ctx.pane_target(10, url)
+    if not target:
+        found = [t.get("url") for t in ctx.targets() if t.get("type") == "page"]
+        raise Failed(f"no page opened at {url}, the pane's saved address; pages: {found}")
+    page = ctx.attach(target)
+    if page.eval("document.visibilityState") != "visible":
+        raise Failed("the pane's page opened, but hidden")
+    ctx.notes["pane"] = target["id"]
+    return f"the pane is a page of its own at {url}"
 
 
 def codec_check(check_id, label, content_type):
@@ -1841,6 +1887,84 @@ def check_link_route(ctx):
             pass
 
 
+def pane_page(ctx):
+    """The right pane's page, the same one the first check found."""
+    target = ctx.pane_target(5)
+    if not target:
+        raise Failed("the right pane's page is gone")
+    if ctx.notes.get("pane") not in (None, target["id"]):
+        raise Failed(
+            f"the pane's page is a new one ({target['id']}), not the one it "
+            f"started with ({ctx.notes['pane']})"
+        )
+    return target, ctx.attach(target)
+
+
+@check("pane-pinned", "Tab and space switches leave the right pane alone")
+def check_pane_pinned(ctx):
+    if not ctx.app:
+        raise Unavailable("there is no session file to read the spaces from")
+    target, page = pane_page(ctx)
+    url = target["url"]
+    page.eval("window.ringsMark = 'still here'; 1")
+    # A tab switch, then a space switch there and back.
+    ctx.fresh_tab("pane-pinned")
+    session = ctx.session()
+    home = showing_spaces(session)[:1]
+    mark = ctx.command("Next Space")
+    if not ctx.wait_session(lambda session: showing_spaces(session)[:1] != home, 5):
+        raise Unavailable(f"there is no second space to switch to{ctx.said(mark)}")
+    ctx.command("Previous Space")
+    ctx.wait_session(lambda session: showing_spaces(session)[:1] == home, 5)
+    after, page = pane_page(ctx)
+    if after["url"] != url:
+        raise Failed(f"the pane went from {url} to {after['url']}")
+    if page.eval("window.ringsMark") != "still here":
+        raise Failed("the pane's page was loaded again")
+    if page.eval("document.visibilityState") != "visible":
+        raise Failed("the pane's page was hidden by a switch")
+    return "the same page, at the same address, never reloaded or hidden"
+
+
+@check("pane-toggle", "Toggle Right Pane hides the pane and keeps its page")
+def check_pane_toggle(ctx):
+    if not ctx.app:
+        raise Unavailable("there is no preferences file to read")
+    prefs = ctx.profile_file(PREFS_FILE)
+    _, page = pane_page(ctx)
+    page.eval("window.ringsHalfTyped = 'kept'; 1")
+    mark = ctx.command("Toggle Right Pane")
+    if not wait_until(lambda: page.peek("document.visibilityState") == "hidden", 5, 0.2):
+        raise Failed(f"Toggle Right Pane left the pane's page showing{ctx.said(mark)}")
+    if not wait_until(lambda: read_json(prefs).get("pane_open") is False, 5, 0.2):
+        raise Failed(f"{PREFS_FILE} does not say the pane is closed")
+    ctx.command("Toggle Right Pane")
+    if not wait_until(lambda: page.peek("document.visibilityState") == "visible", 5, 0.2):
+        raise Failed("Toggle Right Pane again did not bring the pane's page back")
+    if not wait_until(lambda: read_json(prefs).get("pane_open") is True, 5, 0.2):
+        raise Failed(f"{PREFS_FILE} does not say the pane is open again")
+    _, page = pane_page(ctx)
+    if page.eval("window.ringsHalfTyped") != "kept":
+        raise Failed("the pane came back with a fresh page")
+    return "hidden and shown again, the same page, and pane_open saved each time"
+
+
+@check("pane-saves-url", "The right pane's address is saved as it goes")
+def check_pane_saves_url(ctx):
+    if not ctx.app:
+        raise Unavailable("there is no preferences file to read")
+    prefs = ctx.profile_file(PREFS_FILE)
+    _, page = pane_page(ctx)
+    url = ctx.site.url(f"{PANE_PATH}?saved=1")
+    page.goto(url)
+    if not wait_until(lambda: read_json(prefs).get("pane_url") == url, 6, 0.2):
+        raise Failed(
+            f"{PREFS_FILE} has pane_url {read_json(prefs).get('pane_url')!r}, not {url}"
+        )
+    ctx.notes["pane_url"] = url
+    return f"{PREFS_FILE} has the pane at {url}"
+
+
 def other_copies(app):
     """Process ids running the bundle's own binary, other than the app's."""
     try:
@@ -2289,9 +2413,20 @@ def check_crash_restore(ctx):
     ctx.page_request("dev", "wake")
     if not ctx.new_target(url, 20):
         raise Failed("the app started again with the tab asleep, but it never loaded when woken")
+    # Rings's right pane comes back where it was, with its state.
+    pane_url = ctx.notes.get("pane_url") or ctx.app.pane_url
+    if not ctx.pane_target(20, pane_url):
+        raise Failed(f"the tabs came back, but the right pane did not come back at {pane_url}")
+    prefs = read_json(ctx.profile_file(PREFS_FILE))
+    missing = [key for key in ("pane_url", "pane_open") if key not in prefs]
+    if missing or prefs.get("pane_url") != pane_url:
+        raise Failed(
+            f"the pane came back, but {PREFS_FILE} lost {missing or 'its address'}: "
+            f"pane_url is {prefs.get('pane_url')!r}"
+        )
     return (
         "killed outright, it started again with the tab asleep, and loaded it "
-        "when it was clicked"
+        "when it was clicked; the right pane came back at its saved address"
     )
 
 
@@ -2311,6 +2446,8 @@ def check_first_run(ctx):
     for name in (SESSION_FILE, PREFS_FILE):
         for file in (name, name + ".bak"):
             ctx.profile_file(file).unlink(missing_ok=True)
+    # Its right pane still opens the test site, once the welcome is done.
+    ctx.app.point_pane_at_site()
     ctx.relaunch(first_run=True)
 
     def welcome():
@@ -2627,7 +2764,7 @@ def run_osascript(arguments, timeout=20):
 
 
 class App:
-    def __init__(self, bundle, scratch, out, port, startup_timeout=90):
+    def __init__(self, bundle, scratch, out, port, startup_timeout=90, pane_url=None):
         # In full: AppleScript and `open` are given it from elsewhere.
         self.bundle = pathlib.Path(bundle).resolve()
         self.executable = bundle_executable(self.bundle)
@@ -2643,6 +2780,9 @@ class App:
         self.profile = home / SUPPORT_DIR
         self.profile.mkdir(parents=True, exist_ok=True)
         (self.profile / SETTINGS_FILE).write_text('{"onboarded": true}')
+        # The right pane opens the test site, not Claude.
+        self.pane_url = pane_url
+        self.point_pane_at_site()
         self.environment = dict(
             os.environ,
             HOME=str(home),
@@ -2658,6 +2798,14 @@ class App:
         self.log = open(out / "app.log", "wb")
         self.launches = 0
         self.launch(port)
+
+    def point_pane_at_site(self):
+        """Has the right pane open the test site's page for it."""
+        if self.pane_url:
+            prefs = self.profile / PREFS_FILE
+            saved = read_json(prefs)
+            saved["pane_url"] = self.pane_url
+            prefs.write_text(json.dumps(saved))
 
     def launch(self, port):
         """Starts the app, the first time or again in the same HOME."""
@@ -2880,7 +3028,14 @@ def main(argv=None):
                     "the screen is locked, and a locked Mac draws no windows: unlock it first", out
                 )
             print(f"Testing {bundle}", flush=True)
-            app = App(bundle, scratch, out, free_port(), arguments.startup_timeout)
+            app = App(
+                bundle,
+                scratch,
+                out,
+                free_port(),
+                arguments.startup_timeout,
+                pane_url=site.url(PANE_PATH),
+            )
             try:
                 reason = app.wait_for_page(arguments.startup_timeout)
                 if reason:

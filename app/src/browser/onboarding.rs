@@ -196,6 +196,8 @@ impl BrowserWindow {
             from: 0.,
         });
         self.start_sidebar_slide(0., cx);
+        // The welcome is done: the window gets its pane.
+        self.ensure_pane(window, cx);
     }
 }
 

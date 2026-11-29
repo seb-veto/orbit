@@ -282,9 +282,9 @@ mod tests {
 
     #[test]
     fn the_log_is_named_after_the_browser() {
-        let dir = Path::new("/Users/me/Library/Logs/Orbit Browser");
-        assert_eq!(current_in(dir), dir.join("Orbit Browser.log"));
-        assert_eq!(previous_in(dir), dir.join("Orbit Browser.old.log"));
+        let dir = Path::new("/Users/me/Library/Logs/Rings");
+        assert_eq!(current_in(dir), dir.join("Rings.log"));
+        assert_eq!(previous_in(dir), dir.join("Rings.old.log"));
     }
 
     #[test]

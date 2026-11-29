@@ -203,7 +203,7 @@ impl BrowserWindow {
     }
 
     fn exit_page_fullscreen(&self, tab_id: u64, cx: &mut Context<Self>) {
-        let page = self.all_tabs().find(|tab| tab.id == tab_id);
+        let page = self.page_tabs().find(|tab| tab.id == tab_id);
         if let Some(webview) = page.and_then(|tab| tab.webview.as_ref()) {
             webview.read(cx).exit_fullscreen();
         }

@@ -341,7 +341,7 @@ class Inputs(unittest.TestCase):
     def test_the_test_extension_lands_where_orbit_looks(self):
         with tempfile.TemporaryDirectory() as home:
             smoke.write_test_extension(pathlib.Path(home))
-            folder = "Library/Application Support/Orbit Browser/Extensions/smoke"
+            folder = "Library/Application Support/Rings/Extensions/smoke"
             manifest = json.loads((pathlib.Path(home) / folder / "manifest.json").read_text())
         self.assertEqual(manifest["manifest_version"], 3)
         self.assertEqual(manifest["permissions"], smoke.EXTENSION_APIS)

@@ -261,7 +261,8 @@ impl BrowserWindow {
     /// Unloads a background tab, leaving it as it looked. Showing it again
     /// loads it where it was.
     fn sleep_tab(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.shows_tab(id) {
+        // The pane's page never sleeps.
+        if self.shows_tab(id) || self.is_pane(id) {
             return;
         }
         let Some(tab) = self.tab_mut(id) else {

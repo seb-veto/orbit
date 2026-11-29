@@ -59,6 +59,7 @@ mod page_events;
 mod page_requests;
 mod page_ui;
 mod pages;
+mod pane;
 mod passwords;
 mod pip;
 pub mod profiles;
@@ -690,6 +691,8 @@ pub struct BrowserWindow {
     /// act took out of the sidebar: a tab, or all the tabs a Clear did.
     undo_closed: Vec<Vec<ClosedTab>>,
     next_id: u64,
+    /// Rings's right pane, in a normal window once it is open. See `pane.rs`.
+    pane: Option<pane::Pane>,
 
     /// The command bar's window, while it is open.
     command_bar: Option<(WindowHandle<CommandBar>, Subscription)>,
@@ -849,6 +852,7 @@ impl BrowserWindow {
             closed: Vec::new(),
             undo_closed: Vec::new(),
             next_id: 0,
+            pane: None,
             command_bar: None,
             leaving_command_bar: None,
             address_hidden: false,
@@ -943,6 +947,8 @@ impl BrowserWindow {
         }
         Self::watch_idle_tabs(cx);
         Self::watch_downloads(window, cx);
+        // Rings's right pane, in every normal window.
+        this.ensure_pane(window, cx);
         // Dev tool: ORBIT_DEV_RESIZE_SWEEP=1 grows and shrinks the window for a
         // few seconds, through the same resize path a drag takes, so resize
         // smoothness can be checked (with RUST_LOG=perf=debug) without a mouse.
@@ -1531,10 +1537,13 @@ impl BrowserWindow {
         })
     }
 
+    /// A tab by its id, the pane's included: whatever a page's event finds
+    /// by id has to find the pane's page too.
     fn tab_mut(&mut self, id: u64) -> Option<&mut Tab> {
         self.spaces
             .iter_mut()
             .flat_map(|space| space.favorites.iter_mut().chain(&mut space.tabs))
+            .chain(self.pane.as_mut().map(|pane| &mut pane.tab))
             .find(|tab| tab.id == id)
     }
 
@@ -1595,7 +1604,12 @@ impl BrowserWindow {
             // a size that stays put, so what the agent reads does not depend
             // on what is in front.
             windowed: Self::page_options(url).windowed && !self.is_agent(),
-            engine: self.engine_at(url),
+            // The pane's page is always Chromium's, whatever site it shows.
+            engine: if self.is_pane(tab_id) {
+                gpui_cef::Engine::Chromium
+            } else {
+                self.engine_at(url)
+            },
             ephemeral: self.is_private(),
             ephemeral_store: self.links.private.clone(),
             profile: profile.and_then(profiles::folder),
@@ -1672,7 +1686,9 @@ impl BrowserWindow {
             self.close_space_editor(window, cx);
             // Later: the hubs reach back into this window.
             cx.defer(extensions::close_popups);
-            if !self.links.splits.together(self.active, id) {
+            let together = self.links.splits.together(self.active, id);
+            let pane = self.pane.as_ref().map(|pane| pane.tab.id);
+            if pane::page_put_away(self.active, id, together, pane).is_some() {
                 self.float_videos_showing(cx);
                 if let Some(previous) = self.active_webview() {
                     previous.read(cx).set_hidden(true);
@@ -1761,6 +1777,10 @@ impl BrowserWindow {
     /// tab or favorite stays in the sidebar but unloads and returns to its
     /// pinned URL.
     fn close_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        // The pane's page is not a tab to close, whatever asks.
+        if self.is_pane(id) {
+            return;
+        }
         if self.ask_page_to_close(id, window, cx) {
             return;
         }
@@ -2887,7 +2907,20 @@ impl BrowserWindow {
     // Find in page
 
     fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_webview().is_none() {
+        // In the right pane while it has the keyboard, and in the tab
+        // otherwise.
+        let from_pane = self.pane.as_ref().is_some_and(|pane| pane.finding);
+        let in_pane = match self.find_focus.is_focused(window) {
+            true => from_pane,
+            false => self.pane_has_focus(window, cx),
+        };
+        if in_pane != from_pane {
+            self.close_find(window, cx);
+        }
+        if let Some(pane) = self.pane.as_mut() {
+            pane.finding = in_pane;
+        }
+        if self.find_page().is_none() {
             return;
         }
         match self.find.as_mut() {
@@ -2903,17 +2936,24 @@ impl BrowserWindow {
         if self.find.take().is_none() {
             return;
         }
-        if let Some(webview) = self.active_webview() {
+        if let Some(webview) = self.find_page() {
             webview.read(cx).stop_finding();
         }
+        let in_pane = self
+            .pane
+            .as_mut()
+            .is_some_and(|pane| std::mem::take(&mut pane.finding));
         if self.find_focus.is_focused(window) {
-            self.focus_page(window, cx);
+            match self.pane_page().filter(|_| in_pane) {
+                Some(page) => window.focus(&page.focus_handle(cx), cx),
+                None => self.focus_page(window, cx),
+            }
         }
         cx.notify();
     }
 
     fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let (Some(find), Some(webview)) = (self.find.as_ref(), self.active_webview()) else {
+        let (Some(find), Some(webview)) = (self.find.as_ref(), self.find_page()) else {
             return;
         };
         webview.read(cx).find(&find.text, forward);
@@ -2945,11 +2985,18 @@ impl BrowserWindow {
             self.folder_edit.as_mut().map(|(_, edit)| edit)
         } else if self.tab_edit_focus.is_focused(window) {
             self.tab_edit.as_mut().map(|(_, edit)| edit)
+        } else if let Some(pane) = self
+            .pane
+            .as_mut()
+            .filter(|pane| pane.address_focus.is_focused(window))
+        {
+            pane.address.as_mut()
         } else {
             None
         };
         let Some(field) = field else {
-            if let Some(webview) = self.active_webview() {
+            // To the right pane's page while it has the keyboard.
+            if let Some(webview) = self.focused_page(window, cx) {
                 webview.read(cx).edit(command);
             }
             return;
@@ -4618,6 +4665,7 @@ impl BrowserWindow {
         self.sync_call_window(window, cx);
         self.sync_page_fullscreen(window, cx);
         self.sync_split(window, cx);
+        self.sync_pane(window, cx);
         self.sync_link_drop(window, cx);
         self.sync_window_title(window, cx);
         // The store's button wears the theme of its tab's space, as it is now.
@@ -4791,6 +4839,13 @@ impl BrowserWindow {
             true => PAGE_RADIUS,
             false => PAGE_RADIUS * docked,
         };
+        // What a page is waiting on: the tab's, as a card over its page, or
+        // the right pane's, as a strip in the pane.
+        let (page_request, pane_request) = match self.render_page_requests(window, cx) {
+            Some((strip, true)) => (None, Some(strip)),
+            Some((strip, false)) => (Some(strip), None),
+            None => (None, None),
+        };
         // What the page or the browser has to say, as cards over the page.
         let notices: Vec<AnyElement> = [
             self.render_fullscreen_notice(),
@@ -4801,7 +4856,7 @@ impl BrowserWindow {
             self.render_permission_prompt(cx),
             self.render_password_prompt(cx),
             self.render_app_prompt(cx),
-            self.render_page_requests(window, cx),
+            page_request,
         ]
         .into_iter()
         .flatten()
@@ -4848,6 +4903,8 @@ impl BrowserWindow {
         spots.extend(in_hand);
         spots.extend(sidebar_hole);
         spots.extend(notice_holes.iter().map(|hole| (*hole, px(notice::RADIUS))));
+        // And one under the Rings pill, while the pane is closed.
+        spots.extend(self.pill_spot().and_then(clear_of_sidebar));
         let page = match (self.render_crash_card(cx), self.active_webview()) {
             (Some(card), _) => card,
             (None, Some(webview)) => {
@@ -4871,15 +4928,39 @@ impl BrowserWindow {
                 .into_any_element(),
             (None, None) => Self::render_empty_state().into_any_element(),
         };
-        let find_bar = self
-            .find
-            .is_some()
-            .then(|| self.render_find_bar(!windowed, cx));
+        let pane_finding = self.pane.as_ref().is_some_and(|pane| pane.finding);
+        // The right pane's page is always windowed: its find bar is a strip
+        // in the pane.
+        let pane_find = (self.find.is_some() && pane_finding)
+            .then(|| self.render_find_bar(false, cx).into_any_element());
+        let find_bar =
+            (self.find.is_some() && !pane_finding).then(|| self.render_find_bar(!windowed, cx));
         let (find_strip, find_overlay) = if windowed {
             (find_bar, None)
         } else {
             (None, find_bar)
         };
+        // The right pane: the gap to drag and its column, beside the page.
+        // With it there, the tab's find strip is over the tab's page alone.
+        // Only built while the pane shows: a prompt's Allow delay starts when
+        // its strip is first drawn.
+        let pane_strips: Vec<AnyElement> = match self.pane_shows() {
+            true => [
+                self.render_pane_permission_prompt(cx),
+                pane_request,
+                pane_find,
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            false => Vec::new(),
+        };
+        let pane = self.render_pane(page_left, pane_strips, window, cx);
+        let (find_strip, left_find_strip) = match pane.is_some() {
+            true => (None, find_strip),
+            false => (find_strip, None),
+        };
+        let closed_pill = self.render_closed_pill(cx);
         // Over a windowed page, toasts show in the sidebar footer instead.
         let toast = self
             .toast
@@ -4923,6 +5004,7 @@ impl BrowserWindow {
                     cx.notify();
                 }
                 this.resize_split_to(event.position.x, cx);
+                this.resize_pane_to(event.position.x, cx);
             }))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<DraggedTab>, window, cx| {
@@ -4935,6 +5017,7 @@ impl BrowserWindow {
                 cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
                     this.finish_sidebar_resize(cx);
                     this.finish_split_resize(cx);
+                    this.finish_pane_resize(cx);
                     this.drop_tab_at(event.position, window, cx);
                 }),
             )
@@ -4943,6 +5026,7 @@ impl BrowserWindow {
                 cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
                     this.finish_sidebar_resize(cx);
                     this.finish_split_resize(cx);
+                    this.finish_pane_resize(cx);
                     this.drop_tab_at(event.position, window, cx);
                 }),
             )
@@ -4971,6 +5055,10 @@ impl BrowserWindow {
                 cx.listener(|this, _: &NewTab, window, cx| this.open_command_bar(true, window, cx)),
             )
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                // Cmd-W in the right pane closes nothing.
+                if this.pane_has_focus(window, cx) {
+                    return;
+                }
                 if let Some(id) = this.active {
                     this.close_tab(id, window, cx);
                 }
@@ -5071,31 +5159,35 @@ impl BrowserWindow {
                 cx.listener(|this, _: &PasteAndGo, window, cx| this.paste_and_go(window, cx)),
             )
             // Page
+            // These act on the page with the keyboard: the right pane's, or
+            // the tab's.
             .on_action(cx.listener(|this, _: &FocusAddressBar, window, cx| {
-                this.open_command_bar(false, window, cx)
+                if this.pane_has_focus(window, cx) {
+                    this.edit_pane_address(window, cx);
+                } else {
+                    this.open_command_bar(false, window, cx)
+                }
             }))
-            .on_action(
-                cx.listener(|this, _: &Back, _, cx| this.navigate_page(cx, |page| page.go_back())),
-            )
-            .on_action(cx.listener(|this, _: &Forward, _, cx| {
-                this.navigate_page(cx, |page| page.go_forward())
+            .on_action(cx.listener(|this, _: &Back, window, cx| {
+                this.navigate_focused(window, cx, |page| page.go_back())
             }))
-            .on_action(
-                cx.listener(|this, _: &Reload, _, cx| this.navigate_page(cx, |page| page.reload())),
-            )
-            .on_action(cx.listener(|this, _: &HardReload, _, cx| {
-                this.navigate_page(cx, |page| page.reload_ignoring_cache())
+            .on_action(cx.listener(|this, _: &Forward, window, cx| {
+                this.navigate_focused(window, cx, |page| page.go_forward())
             }))
-            .on_action(
-                cx.listener(|this, _: &ZoomIn, _, cx| {
-                    this.with_page(cx, |page| page.zoom(Zoom::In))
-                }),
-            )
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
-                this.with_page(cx, |page| page.zoom(Zoom::Out))
+            .on_action(cx.listener(|this, _: &Reload, window, cx| {
+                this.navigate_focused(window, cx, |page| page.reload())
             }))
-            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
-                this.with_page(cx, |page| page.zoom(Zoom::Reset))
+            .on_action(cx.listener(|this, _: &HardReload, window, cx| {
+                this.navigate_focused(window, cx, |page| page.reload_ignoring_cache())
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                this.with_focused_page(window, cx, |page| page.zoom(Zoom::In))
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                this.with_focused_page(window, cx, |page| page.zoom(Zoom::Out))
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
+                this.with_focused_page(window, cx, |page| page.zoom(Zoom::Reset))
             }))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_step(true, cx)))
@@ -5115,6 +5207,7 @@ impl BrowserWindow {
             // Window
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleSplitView, w, cx| this.toggle_split(w, cx)))
+            .on_action(cx.listener(|this, _: &TogglePane, w, cx| this.toggle_pane(w, cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleLittleLinks, _, cx| this.toggle_little_links(cx)),
             )
@@ -5172,8 +5265,8 @@ impl BrowserWindow {
                             .flex()
                             .flex_1()
                             .min_h_0()
-                            .child(
-                                div()
+                            .child({
+                                let left = div()
                                     .relative()
                                     .flex_1()
                                     .min_w_0()
@@ -5185,11 +5278,30 @@ impl BrowserWindow {
                                         notices,
                                         &notice_holes,
                                         window,
-                                    )),
-                            )
+                                    ))
+                                    .children(closed_pill);
+                                // Beside the right pane, the tab's find
+                                // strip is over the tab's page alone.
+                                match left_find_strip {
+                                    Some(strip) => div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .child(strip)
+                                        .child(left.flex_1().min_h_0())
+                                        .into_any_element(),
+                                    None => left.into_any_element(),
+                                }
+                            })
                             // Beside an agent's page: the log of what it
                             // has asked for.
-                            .children(self.render_agent_console()),
+                            .children(self.render_agent_console())
+                            // Rings's right pane.
+                            .when_some(pane, |row, (gap, column)| {
+                                row.child(gap).child(column)
+                            }),
                     )
                     // A question the agent has for the person: over the
                     // page, or over where one would be, since the agent may

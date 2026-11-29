@@ -13,14 +13,14 @@ use crate::logging::early;
 /// The full name: the app, its menu, its folders.
 macro_rules! name {
     () => {
-        "Orbit Browser"
+        "Rings"
     };
 }
 
-/// The name in a sentence: "Orbit crashed last time."
+/// The name in a sentence: "Rings crashed last time."
 macro_rules! short_name {
     () => {
-        "Orbit"
+        "Rings"
     };
 }
 
@@ -43,6 +43,11 @@ pub const SCHEME: &str = "orbit";
 /// take the old scheme in addresses saved under it.
 pub const OLD_NAME: &str = old_name!();
 pub const OLD_SCHEME: &str = "bark";
+
+/// Whether a launch moves [`OLD_NAME`]'s folders over. Off: Rings is a fork
+/// that sits beside Orbit and its earlier names, and never takes another
+/// app's profile.
+const MOVES_OLD_NAME: bool = false;
 
 /// Where the source and the website are. There is no public repository yet,
 /// and the About page leaves its row out while this is None: set it to the
@@ -101,6 +106,9 @@ pub fn logs_dir() -> Option<PathBuf> {
 /// this launch go on without it, or it would make a new profile, and with
 /// that in the way the old one would never move: see [`Moved::OldIsRunning`].
 pub fn move_folders_from_old_name() -> Moved {
+    if !MOVES_OLD_NAME {
+        return Moved::Done;
+    }
     let Some(home) = home() else {
         return Moved::Done;
     };
@@ -280,12 +288,9 @@ mod tests {
         let home = Path::new("/Users/me");
         assert_eq!(
             profile_dir_in(home),
-            Path::new("/Users/me/Library/Application Support/Orbit Browser")
+            Path::new("/Users/me/Library/Application Support/Rings")
         );
-        assert_eq!(
-            logs_dir_in(home),
-            Path::new("/Users/me/Library/Logs/Orbit Browser")
-        );
+        assert_eq!(logs_dir_in(home), Path::new("/Users/me/Library/Logs/Rings"));
     }
 
     #[test]

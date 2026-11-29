@@ -94,6 +94,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "pin",
     "plane",
     "plane-filled",
+    "planet",
     "plant",
     "plant-filled",
     "player-pause",

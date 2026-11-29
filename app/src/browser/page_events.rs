@@ -96,8 +96,21 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         // A tab moved to another window leaves this subscription behind.
-        if !self.all_tabs().any(|tab| tab.id == tab_id) {
+        // The pane's page counts as a tab here, so that its popups, file
+        // choosers, prompts, dialogs and crashes are seen to.
+        if !self.page_tabs().any(|tab| tab.id == tab_id) {
             return;
+        }
+        // Nothing is taken from the pane's page by script: what Orbit's page
+        // scripts send is for tabs. Its notification script is only told no,
+        // so that a request for permission there does not wait forever.
+        if self.is_pane(tab_id) {
+            if let WebviewEvent::Message(message) = event {
+                if let Some(page) = self.pane_page() {
+                    super::notifications::answer_pane_hello(&page, message, cx);
+                }
+                return;
+            }
         }
         match event {
             WebviewEvent::Message(message) => {

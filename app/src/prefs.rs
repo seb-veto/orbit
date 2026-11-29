@@ -396,6 +396,76 @@ pub fn set_little_links(little: bool) {
     });
 }
 
+/// The right pane, Rings's own page beside the tab's. One state for every
+/// window: open or closed, how wide, and the page it was last on.
+pub const PANE_URL: &str = "https://claude.ai/messages";
+pub const PANE_WIDTH: f32 = 420.0;
+
+fn pane_open_in(prefs: &Map<String, Value>) -> bool {
+    prefs
+        .get("pane_open")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+fn pane_width_in(prefs: &Map<String, Value>) -> f32 {
+    prefs
+        .get("pane_width")
+        .and_then(Value::as_f64)
+        .map(|width| width as f32)
+        .filter(|width| width.is_finite() && *width > 0.0)
+        .unwrap_or(PANE_WIDTH)
+}
+
+/// Only a web address: the pane opens nothing else at launch.
+fn pane_url_in(prefs: &Map<String, Value>) -> String {
+    prefs
+        .get("pane_url")
+        .and_then(Value::as_str)
+        .filter(|url| is_web_address(url))
+        .unwrap_or(PANE_URL)
+        .to_string()
+}
+
+pub fn is_web_address(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+pub fn pane_open() -> bool {
+    pane_open_in(&read())
+}
+
+pub fn set_pane_open(open: bool) {
+    edit("whether the right pane is open", |prefs| {
+        prefs.insert("pane_open".into(), Value::Bool(open));
+    });
+}
+
+pub fn pane_width() -> f32 {
+    pane_width_in(&read())
+}
+
+pub fn set_pane_width(width: f32) {
+    edit("the right pane's width", |prefs| {
+        prefs.insert("pane_width".into(), Value::from(width.round() as f64));
+    });
+}
+
+pub fn pane_url() -> String {
+    pane_url_in(&read())
+}
+
+/// Keeps only a web address; anything else leaves the saved one as it is.
+pub fn set_pane_url(url: &str) {
+    if !is_web_address(url) {
+        return;
+    }
+    edit("the right pane's page", |prefs| {
+        prefs.insert("pane_url".into(), Value::from(url));
+    });
+}
+
 /// A pinned tab, as kept between launches.
 #[derive(Clone)]
 pub struct SavedPin {
@@ -989,6 +1059,50 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn prefs_of(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn the_pane_starts_open_at_its_width_on_claude() {
+        let empty = Map::new();
+        assert!(pane_open_in(&empty));
+        assert_eq!(pane_width_in(&empty), 420.0);
+        assert_eq!(pane_url_in(&empty), "https://claude.ai/messages");
+    }
+
+    #[test]
+    fn the_pane_comes_back_as_it_was_left() {
+        let prefs = prefs_of(json!({
+            "pane_open": false,
+            "pane_width": 515.0,
+            "pane_url": "https://chatgpt.com/",
+        }));
+        assert!(!pane_open_in(&prefs));
+        assert_eq!(pane_width_in(&prefs), 515.0);
+        assert_eq!(pane_url_in(&prefs), "https://chatgpt.com/");
+    }
+
+    #[test]
+    fn the_pane_opens_only_a_web_address() {
+        for url in ["orbit://settings", "javascript:alert(1)", "file:///etc", ""] {
+            let prefs = prefs_of(json!({ "pane_url": url }));
+            assert_eq!(pane_url_in(&prefs), PANE_URL, "{url}");
+        }
+        let prefs = prefs_of(json!({ "pane_url": "http://127.0.0.1:8000/pane" }));
+        assert_eq!(pane_url_in(&prefs), "http://127.0.0.1:8000/pane");
+    }
+
+    #[test]
+    fn a_broken_pane_width_is_the_default() {
+        for width in [json!(-3), json!(0), json!("wide"), json!(null)] {
+            let prefs = prefs_of(json!({ "pane_width": width }));
+            assert_eq!(pane_width_in(&prefs), PANE_WIDTH);
+        }
+        let prefs = prefs_of(json!({ "pane_open": "yes" }));
+        assert!(pane_open_in(&prefs));
+    }
 
     /// An empty folder of its own, gone when the test ends.
     struct Folder(PathBuf);

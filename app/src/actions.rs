@@ -101,6 +101,8 @@ actions!(
         // Window and app
         ToggleSidebar,
         ToggleSplitView,
+        // Rings's right pane: out or away
+        TogglePane,
         NewWindow,
         NewPrivateWindow,
         ToggleFullscreen,
@@ -144,6 +146,8 @@ shortcuts![
     ("cmd-l", FocusAddressBar),
     ("cmd-s", ToggleSidebar),
     ("ctrl-shift-s", ToggleSplitView),
+    // Rings: the right pane
+    ("cmd-shift-l", TogglePane),
     ("cmd-shift-k", ClearUnpinnedTabs),
     // Arc: quick navigation
     ("cmd-1", ActivateTab1),
@@ -292,6 +296,12 @@ commands![
         "hide show",
         "layout-sidebar-left-collapse",
         ToggleSidebar
+    ),
+    (
+        "Toggle Right Pane",
+        "rings chat claude panel",
+        "planet",
+        TogglePane
     ),
     ("New Space", "", "plus", NewSpace),
     ("Edit Space", "rename theme", "pencil", EditSpace),
@@ -545,6 +555,7 @@ pub fn menus(recently_closed: &[String]) -> Vec<Menu> {
             vec![
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
                 MenuItem::action("Split View", ToggleSplitView),
+                MenuItem::action("Right Pane", TogglePane),
                 MenuItem::action("Show Extensions", ShowExtensions),
                 MenuItem::action("Downloads", ShowDownloads),
                 MenuItem::separator(),

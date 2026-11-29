@@ -21,10 +21,11 @@
 
 use std::path::Path;
 
-/// Orbit's own item. Changing either name signs everyone out: the key stays
-/// behind under the old one.
-const SERVICE: &str = "Orbit Browser Safe Storage";
-const ACCOUNT: &str = "Orbit Browser";
+/// The browser's own item, named after it so that Rings never reads Orbit's.
+/// Changing either name signs everyone out: the key stays behind under the
+/// old one.
+const SERVICE: &str = concat!(crate::brand::name!(), " Safe Storage");
+const ACCOUNT: &str = crate::brand::name!();
 
 /// The item Chromium uses when it is not told, and Orbit did up to 0.1.0.
 const OLD_SERVICE: &str = "Chromium Safe Storage";
@@ -246,10 +247,7 @@ mod tests {
     fn the_item_is_not_the_one_every_chromium_shares() {
         assert_eq!(
             item(),
-            (
-                "Orbit Browser Safe Storage".to_string(),
-                "Orbit Browser".to_string()
-            )
+            ("Rings Safe Storage".to_string(), "Rings".to_string())
         );
         assert_ne!(SERVICE, OLD_SERVICE);
     }
