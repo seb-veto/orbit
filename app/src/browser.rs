@@ -968,6 +968,37 @@ impl BrowserWindow {
                     }
                 })
                 .ok();
+                // ORBIT_DEV_COMMAND_BAR_KEYS=<keys> presses those keys in the
+                // bar a moment later, through its key bindings, as a keyboard
+                // would: "down cmd-enter".
+                if let Ok(keys) = crate::dev::var("ORBIT_DEV_COMMAND_BAR_KEYS") {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1500))
+                        .await;
+                    let bar = this
+                        .read_with(cx, |this, _| {
+                            this.command_bar
+                                .as_ref()
+                                .map(|(handle, _)| gpui::AnyWindowHandle::from(*handle))
+                        })
+                        .ok()
+                        .flatten();
+                    for key in keys.split_whitespace() {
+                        match (bar, gpui::Keystroke::parse(key)) {
+                            (Some(bar), Ok(keystroke)) => {
+                                log::info!("ORBIT_DEV_COMMAND_BAR_KEYS: pressing {key}");
+                                cx.update_window(bar, |_, window, cx| {
+                                    window.dispatch_keystroke(keystroke, cx);
+                                })
+                                .ok();
+                            }
+                            (None, _) => log::warn!("ORBIT_DEV_COMMAND_BAR_KEYS: no bar"),
+                            (_, Err(error)) => {
+                                log::warn!("ORBIT_DEV_COMMAND_BAR_KEYS: {key}: {error}")
+                            }
+                        }
+                    }
+                }
                 // ORBIT_DEV_COMMAND_BAR_DISMISS=<seconds> closes it again
                 // after that long, as Escape does.
                 let Some(wait) = crate::dev::var("ORBIT_DEV_COMMAND_BAR_DISMISS")
