@@ -221,7 +221,12 @@ def attach_worker(ctx):
             page = None
             try:
                 page = ctx.attach(target)
-                if page.eval("chrome.runtime.getManifest().name") == FIXTURE_NAME:
+                identity = page.eval("({name:chrome.runtime.getManifest().name,"
+                                     "current:location.href===chrome.runtime.getURL("
+                                     "chrome.runtime.getManifest().background.service_worker)})")
+                # During an upgrade Chromium may briefly expose the old active
+                # worker while the host starts the new manifest registration.
+                if identity.get("name") == FIXTURE_NAME and identity.get("current"):
                     return page
             except (smoke.Failed, OSError):
                 pass

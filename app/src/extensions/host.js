@@ -7,6 +7,32 @@
 // in a site it could do nothing the browser would hear, so it does nothing.
 if (window !== window.top) throw new Error('Not the host page');
 
+// Chromium can retain a registration by the extension's vendor version even
+// when a browser upgrade changes its generated worker URL. Update only that
+// stale root registration; the worker's install listener handles activation.
+async function refreshRegisteredWorker() {
+  const workers = globalThis.navigator?.serviceWorker;
+  const runtime = globalThis.chrome?.runtime;
+  if (typeof workers?.getRegistration !== 'function' || typeof workers?.register !== 'function' ||
+      typeof runtime?.getManifest !== 'function' || typeof runtime?.getURL !== 'function') return;
+  const background = runtime.getManifest().background;
+  if (typeof background?.service_worker !== 'string') return;
+  const scope = runtime.getURL('');
+  const worker = new URL(background.service_worker, scope);
+  if (!worker.href.startsWith(scope) || worker.search || worker.hash ||
+      !/\/orbit_worker_[0-9a-f]{16}\.js$/.test(worker.pathname)) return;
+  const registration = await workers.getRegistration(scope);
+  if (!registration?.active || registration.scope !== scope) return;
+  if (['active', 'waiting', 'installing'].some((state) =>
+      registration[state]?.scriptURL === worker.href)) return;
+  await workers.register(worker.href, {
+    scope,
+    type: background.type === 'module' ? 'module' : 'classic',
+    updateViaCache: 'none',
+  });
+}
+refreshRegisteredWorker().catch((error) => console.warn('Could not update the extension worker:', error));
+
 const channel = new BroadcastChannel('orbit-bridge');
 // Under the name it had while the browser was Bark, until it is written again.
 const stored = localStorage.getItem('orbit.listening') ?? localStorage.getItem('bark.listening');
