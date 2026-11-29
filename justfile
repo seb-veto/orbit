@@ -52,6 +52,14 @@ run: bundle
 smoke *ARGS:
     python3 scripts/smoke_test.py "$@"
 
+# Every check CI requires before a merge, as far as this machine can run them
+preflight *ARGS:
+    bash scripts/preflight.sh "$@"
+
+# Install Rings from the newest green build of main, with nothing to compile
+install-latest *ARGS:
+    bash scripts/install-latest.sh "$@"
+
 test:
     cargo test --workspace
     python3 -m unittest discover -s scripts -p 'test_*.py'

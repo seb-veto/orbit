@@ -91,6 +91,22 @@ jobs:
         if: github.event_name == 'push'
         run: python3 scripts/smoke_test.py --bundle "target/release-bundle/Rings.app" --out smoke/release
 
+      # The bundle that just passed, so a Mac can install it with
+      # scripts/install-latest.sh and nothing to compile. ditto keeps the
+      # framework's symlinks and the signature.
+      - name: Zip the release bundle
+        if: github.event_name == 'push'
+        run: ditto -c -k --keepParent "target/release-bundle/Rings.app" Rings.zip
+
+      - name: Upload the release bundle
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rings-macOS
+          path: Rings.zip
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Upload the smoke test output
         if: always()
         uses: actions/upload-artifact@v4
