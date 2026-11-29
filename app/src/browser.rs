@@ -1070,10 +1070,10 @@ impl BrowserWindow {
             })
             .detach();
         }
-        // Dev tool: HALE_DECK_DEV=pane,pane,next,... walks Hale Deck's panes
+        // Dev tool: ORBIT_DEV_DECK=pane,pane,next,... walks Hale Deck's panes
         // through those steps, one every few seconds: see `dev_strip_step`.
-        if let Ok(steps) = crate::dev::var("HALE_DECK_DEV") {
-            let wait: u64 = crate::dev::var("HALE_DECK_DEV_WAIT")
+        if let Ok(steps) = crate::dev::var("ORBIT_DEV_DECK") {
+            let wait: u64 = crate::dev::var("ORBIT_DEV_DECK_WAIT")
                 .ok()
                 .and_then(|wait| wait.parse().ok())
                 .unwrap_or(4);

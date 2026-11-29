@@ -408,7 +408,7 @@ fn open_board_link(url: String, cx: &mut App) {
     // session opens beside the list in Craft Agents; elsewhere in a tab.
     handle
         .update(cx, |this, window, cx| {
-            if !this.go_to_or_open_in_pane(url.clone(), window, cx) {
+            if !this.go_to_or_open_in_pane(url.clone(), true, window, cx) {
                 this.open_tab(url, window, cx)
             }
         })

@@ -60,6 +60,22 @@ pub(super) fn first_showing(count: usize, fit: usize, first: usize, focus: Optio
     first
 }
 
+/// Whether a tab at `at` shows the page a card links to: the same address
+/// short of its query and fragment, or a page under it, as a Linear issue
+/// moves on to its title's slug. A card for pull/1 is not a tab on pull/12.
+pub(super) fn same_page(link: &str, at: &str) -> bool {
+    let bare = |url: &str| {
+        let url = url.split(['?', '#']).next().unwrap_or_default();
+        url.trim_end_matches('/').to_string()
+    };
+    let (link, at) = (bare(link), bare(at));
+    !link.is_empty()
+        && (at == link
+            || at
+                .strip_prefix(&link)
+                .is_some_and(|rest| rest.starts_with('/')))
+}
+
 /// Which pane is next once the one at `index` has gone, out of the
 /// `left` that are left: the one that took its place, or the new last.
 pub(super) fn next_after(index: usize, left: usize) -> Option<usize> {
@@ -203,17 +219,20 @@ impl BrowserWindow {
             self.open_own_page("board", window, cx);
             return;
         };
-        if !self.go_to_or_open_in_pane(url, window, cx) {
+        if !self.go_to_or_open_in_pane(url, false, window, cx) {
             self.open_own_page("board", window, cx);
         }
     }
 
     /// Goes to the tab already showing `url` in this space, or opens it in a
     /// new pane: a card clicked twice on the board has one pane, not two.
-    /// False, and nothing done, where there are no panes.
+    /// False, and nothing done, where there are no panes. `exact` for a
+    /// card's page, found by [`same_page`]; the board itself is found by
+    /// the start of its address.
     pub(super) fn go_to_or_open_in_pane(
         &mut self,
         url: String,
+        exact: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -222,15 +241,30 @@ impl BrowserWindow {
         }
         let open = self
             .tabs_in_view()
-            .find(|tab| !self.is_pane(tab.id) && tab.url(cx).starts_with(&url))
+            .find(|tab| {
+                let at = tab.url(cx);
+                !self.is_pane(tab.id)
+                    && if exact {
+                        same_page(&url, &at)
+                    } else {
+                        at.starts_with(&url)
+                    }
+            })
             .map(|tab| tab.id);
-        match open {
-            Some(id) => {
-                self.activate(id, window, cx);
-                true
-            }
-            None => self.open_in_pane(url, window, cx),
+        let Some(id) = open else {
+            return self.open_in_pane(url, window, cx);
+        };
+        // Open, but out of the row (its pane was closed with its X): back
+        // beside the page it was opened from, rather than in that page's
+        // place.
+        let beside = self
+            .active
+            .filter(|active| *active != id && self.in_view(*active) && !self.is_pane(*active));
+        if let Some(beside) = beside.filter(|_| !self.stored_strip().contains(&id)) {
+            self.add_to_strip(beside, id);
         }
+        self.activate(id, window, cx);
+        true
     }
 
     /// A tab picked from the sidebar or the bar while the row shows takes
@@ -458,7 +492,9 @@ impl BrowserWindow {
         // Not from inside rendering: CEF may run the message loop.
         cx.defer_in(window, move |this, window, cx| {
             for id in leaving {
-                let still = this.active == Some(id) || this.strips.shown.contains(&id);
+                let split_half = this.links.splits.half_showing() == Some(id);
+                let still =
+                    this.active == Some(id) || this.strips.shown.contains(&id) || split_half;
                 if let Some(page) = this.webview_of(id).filter(|_| !still) {
                     page.read(cx).set_hidden(true);
                 }
@@ -681,7 +717,7 @@ impl BrowserWindow {
 }
 
 impl BrowserWindow {
-    /// Dev tool: HALE_DECK_DEV=pane,pane,next,close,... runs one step every
+    /// Dev tool: ORBIT_DEV_DECK=pane,pane,next,close,... runs one step every
     /// few seconds after the window is up, with no keyboard or pointer, and
     /// logs the row after each. `pane` opens example.com in a new pane (not
     /// the bar: its window would come out over whatever is in front),
@@ -738,6 +774,26 @@ impl BrowserWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_finds_its_page_short_of_query_and_under_it() {
+        let issue = "https://linear.app/team/issue/WKS-1";
+        assert!(same_page(issue, issue));
+        assert!(same_page(
+            issue,
+            "https://linear.app/team/issue/WKS-1?noRedirect=1"
+        ));
+        assert!(same_page(
+            issue,
+            "https://linear.app/team/issue/WKS-1/a-title#top"
+        ));
+        assert!(!same_page(issue, "https://linear.app/team/issue/WKS-12"));
+        assert!(!same_page(
+            "https://github.com/o/r/pull/1",
+            "https://github.com/o/r/pull/12"
+        ));
+        assert!(!same_page("", "https://example.com"));
+    }
 
     #[test]
     fn as_many_panes_fit_as_their_least_width_allows() {

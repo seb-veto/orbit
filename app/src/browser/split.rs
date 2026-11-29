@@ -296,6 +296,11 @@ fn halves(area: Bounds<Pixels>, share: f32) -> (Bounds<Pixels>, Bounds<Pixels>) 
 }
 
 impl Splits {
+    /// The other half of the pair on screen, if one is.
+    pub(super) fn half_showing(&self) -> Option<u64> {
+        self.shown.as_ref().map(|(id, _)| *id)
+    }
+
     pub(super) fn join(&mut self, left: u64, right: u64) {
         self.put(Pair::new(left, right));
     }
