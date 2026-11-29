@@ -185,6 +185,16 @@ pub fn own_page(extension: &str, page: &str) -> Option<String> {
     Some(format!("{path}{rest}"))
 }
 
+/// Chrome's new tab page, as extensions name it when they want an empty tab
+/// (Claude in Chrome opens its tab group on `chrome://newtab`). The browser
+/// has its own start page, so the caller opens that instead.
+pub fn is_new_tab_page(url: &str) -> bool {
+    let url = url.trim().to_ascii_lowercase();
+    ["chrome://newtab", "chrome://new-tab-page"]
+        .iter()
+        .any(|page| matches!(url.strip_prefix(page), Some("" | "/")))
+}
+
 /// What extensions may open: the web, and their own pages. A relative address
 /// is one of their own. Everything else (`file:`, `chrome:`, `javascript:`,
 /// another extension's pages, Orbit's own) stays out of reach.
@@ -433,6 +443,30 @@ mod tests {
         assert!(resolve("../../../etc/passwd").is_err());
         assert!(resolve("chrome-extension://abc/../../etc/passwd").is_err());
         assert!(resolve("").is_err());
+    }
+
+    #[test]
+    fn chromes_new_tab_page_is_known_by_its_names() {
+        for url in [
+            "chrome://newtab",
+            "chrome://newtab/",
+            "CHROME://NewTab/",
+            "chrome://new-tab-page/",
+        ] {
+            assert!(is_new_tab_page(url), "{url}");
+        }
+        for url in [
+            "chrome://newtab/extra",
+            "chrome://newtabs/",
+            "chrome://settings",
+            "https://newtab.com/",
+            "",
+        ] {
+            assert!(!is_new_tab_page(url), "{url}");
+        }
+        // Still out of reach on its own: only the callers that open a tab
+        // turn it into the browser's start page.
+        assert!(resolve_url("abc", "chrome://newtab/").is_err());
     }
 
     #[test]
