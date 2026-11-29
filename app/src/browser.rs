@@ -71,6 +71,7 @@ mod shared;
 mod site_info;
 mod space_dialog;
 mod split;
+mod strip;
 mod tabdrag;
 mod unread;
 
@@ -794,6 +795,8 @@ pub struct BrowserWindow {
     notices: notice::Notices,
     /// Pages that want to go somewhere, or take up more room.
     links: links::Links,
+    /// Hale Deck's panes: see `strip.rs`.
+    strips: strip::Strips,
     /// The article reader mode is waiting for.
     reader: Option<pages::ReaderRequest>,
     /// The folder whose right-click menu is open, and where it was clicked.
@@ -899,6 +902,7 @@ impl BrowserWindow {
             move_offer: None,
             notices: notice::Notices::default(),
             links: Default::default(),
+            strips: Default::default(),
             reader: None,
             folder_menu: None,
             folder_edit: None,
@@ -1063,6 +1067,26 @@ impl BrowserWindow {
                     }
                 })
                 .ok();
+            })
+            .detach();
+        }
+        // Dev tool: HALE_DECK_DEV=pane,pane,next,... walks Hale Deck's panes
+        // through those steps, one every few seconds: see `dev_strip_step`.
+        if let Ok(steps) = crate::dev::var("HALE_DECK_DEV") {
+            let wait: u64 = crate::dev::var("HALE_DECK_DEV_WAIT")
+                .ok()
+                .and_then(|wait| wait.parse().ok())
+                .unwrap_or(4);
+            cx.spawn_in(window, async move |this, cx| {
+                for step in steps.split(',').map(str::trim).map(str::to_string) {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(wait))
+                        .await;
+                    this.update_in(cx, |this, window, cx| {
+                        this.dev_strip_step(&step, window, cx)
+                    })
+                    .ok();
+                }
             })
             .detach();
         }
@@ -1681,12 +1705,26 @@ impl BrowserWindow {
         }
         // Whatever was asked for last is what shows.
         self.waiting_for_profile = None;
+        // In Hale Deck, a tab picked while panes show takes the active one's
+        // place among them.
+        let in_strip = self.strip_active();
+        let replaced = self.take_pane_place(id);
+        if let Some(replaced) = replaced {
+            cx.defer_in(window, move |this, window, cx| {
+                this.drop_if_untouched(replaced, window, cx)
+            });
+        }
         if self.active != Some(id) {
             self.close_find(window, cx);
             self.close_space_editor(window, cx);
             // Later: the hubs reach back into this window.
             cx.defer(extensions::close_popups);
-            let together = self.links.splits.together(self.active, id);
+            // Panes in the row are hidden, when they are, by `sync_strip`.
+            // While they show, a split's other half is not on screen.
+            let together = match in_strip {
+                true => self.strip_together(self.active, id),
+                false => self.links.splits.together(self.active, id),
+            };
             let pane = self.pane.as_ref().map(|pane| pane.tab.id);
             if pane::page_put_away(self.active, id, together, pane).is_some() {
                 self.float_videos_showing(cx);
@@ -1943,10 +1981,15 @@ impl BrowserWindow {
     /// Moves on from a tab that was just unloaded or removed.
     fn leave_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.recent.retain(|recent| *recent != id);
+        // A pane that goes hands over to the one that takes its place.
+        let next_pane = self.leave_strip(id);
         if self.active == Some(id) {
             self.active = None;
             self.close_find(window, cx);
-            self.activate_most_recent(window, cx);
+            match next_pane {
+                Some(next) => self.activate(next, window, cx),
+                None => self.activate_most_recent(window, cx),
+            }
         }
         cx.notify();
     }
@@ -1973,6 +2016,11 @@ impl BrowserWindow {
 
     /// Cmd-Opt-Down and Cmd-Opt-Up: the next or previous tab in sidebar order.
     fn cycle_tabs(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        // While Hale Deck's panes show, the next pane or the one before.
+        if self.strip_active() {
+            self.step_pane(step, window, cx);
+            return;
+        }
         let order = self.sidebar_order();
         if order.is_empty() {
             return;
@@ -4665,6 +4713,7 @@ impl BrowserWindow {
         self.sync_call_window(window, cx);
         self.sync_page_fullscreen(window, cx);
         self.sync_split(window, cx);
+        self.sync_strip(window, cx);
         self.sync_pane(window, cx);
         self.sync_link_drop(window, cx);
         self.sync_window_title(window, cx);
@@ -4906,6 +4955,10 @@ impl BrowserWindow {
         // And one under the Rings pill, while the pane is closed.
         spots.extend(self.pill_spot().and_then(clear_of_sidebar));
         let page = match (self.render_crash_card(cx), self.active_webview()) {
+            // A dead page's card takes its pane, beside the others.
+            (Some(card), _) if self.strip_active() && !self.is_page_fullscreen() => {
+                self.render_strip(card, page_radius, overlay, spots, cx)
+            }
             (Some(card), _) => card,
             (None, Some(webview)) => {
                 webview.read(cx).set_overlay(overlay);
@@ -4919,7 +4972,14 @@ impl BrowserWindow {
                 let page = self
                     .render_page(webview, page_radius, cx)
                     .into_any_element();
-                self.render_split(page, page_radius, overlay, spots, window, cx)
+                // Hale Deck's panes, while two or more show; otherwise the
+                // page, beside its other half if it has one. A page in
+                // fullscreen has the window to itself.
+                if self.strip_active() && !self.is_page_fullscreen() {
+                    self.render_strip(page, page_radius, overlay, spots, cx)
+                } else {
+                    self.render_split(page, page_radius, overlay, spots, window, cx)
+                }
             }
             // A first run, before its page is there: the page's own ground.
             (None, None) if onboarding => div()
@@ -5052,7 +5112,15 @@ impl BrowserWindow {
                 root
             // Tabs
             .on_action(
-                cx.listener(|this, _: &NewTab, window, cx| this.open_command_bar(true, window, cx)),
+                cx.listener(|this, _: &NewTab, window, cx| {
+                    // Hale Deck opens a pane beside the page, as Craft
+                    // Agents does.
+                    if strip::panes_on() {
+                        this.open_pane(window, cx)
+                    } else {
+                        this.open_command_bar(true, window, cx)
+                    }
+                }),
             )
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 // Cmd-W in the right pane closes nothing.

@@ -84,6 +84,7 @@ actions!(
         ShowAbout,
         ShowSettings,
         ShowHistory,
+        ShowBoard,
         ShowDownloads,
         ShowPasswords,
         ShowSiteInfo,
@@ -340,6 +341,12 @@ commands![
     ),
     ("Settings", "preferences options", "settings", ShowSettings),
     ("History", "visited", "history", ShowHistory),
+    (
+        "Board",
+        "kanban tasks agents duet",
+        "layout-columns",
+        ShowBoard
+    ),
     ("Downloads", "files", "download", ShowDownloads),
     (
         "Passwords",
