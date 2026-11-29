@@ -263,9 +263,11 @@ fn on_page_request(request: &Value, cx: &mut App) {
             run_command(request["name"].as_str().unwrap_or_default(), cx)
         }
         // A tab in the window in front, with no page having to be clicked.
+        // Not a private window's: nothing there is saved, so a tab opened in
+        // one would leave the checks after it with nothing to restore.
         ("dev", "open") if crate::dev::var_os("ORBIT_DEV_COMMANDS").is_some() => {
             let url = request["url"].as_str().unwrap_or_default().to_string();
-            if let Some(handle) = front_window(cx) {
+            if let Some(handle) = frontmost_window(cx) {
                 handle
                     .update(cx, |this, window, cx| this.open_tab(url, window, cx))
                     .ok();
