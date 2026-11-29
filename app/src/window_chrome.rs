@@ -552,7 +552,7 @@ pub fn set_ground(window: &Window, color: Option<u32>) {
             blue: part(0),
             alpha: 1.0f64
         ];
-        let cg_color: *mut std::ffi::c_void = msg_send![ns_color, CGColor];
+        let cg_color: *mut CGColor = msg_send![ns_color, CGColor];
         let bounds: NSRect = msg_send![view, bounds];
         let cover: *mut AnyObject = msg_send![objc2::class!(NSView), alloc];
         let cover: *mut AnyObject = msg_send![cover, initWithFrame: bounds];
@@ -568,6 +568,22 @@ pub fn set_ground(window: &Window, color: Option<u32>) {
         let _: () = msg_send![cover, release];
         COVERS.with(|covers| covers.borrow_mut().insert(view as usize, cover as usize));
     }
+}
+
+/// Core Graphics' color, only ever handled by pointer. Its encoding is the
+/// one AppKit declares for `-[NSColor CGColor]`, so that objc2's checks in a
+/// dev build accept it; a bare `c_void` panics on macOS 27.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct CGColor {
+    _opaque: [u8; 0],
+}
+
+// SAFETY: an opaque struct named as Core Graphics names it.
+#[cfg(target_os = "macos")]
+unsafe impl objc2::encode::RefEncode for CGColor {
+    const ENCODING_REF: objc2::encode::Encoding =
+        objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("CGColor", &[]));
 }
 
 #[cfg(not(target_os = "macos"))]
