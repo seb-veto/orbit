@@ -168,6 +168,223 @@
     define(object, property, orbitEvent);
   };
 
+  // A native CEF view is an ordinary tab to Chromium, including a browser-owned
+  // popup or side panel. A sender from one must have Chrome's panel semantics.
+  // URL alone cannot establish that: an ordinary extension tab can load the
+  // same URL. Check the native document, then ask the browser which view owns it.
+  const nativeContexts = chrome.runtime.getContexts?.bind(chrome.runtime);
+  const extensionOrigin = chrome.runtime.getURL('');
+  const candidateSender = (sender, external) => {
+    if (
+      !nativeContexts ||
+      !Number.isInteger(sender?.tab?.id) ||
+      typeof sender.documentId !== 'string' || !sender.documentId ||
+      typeof sender.tab.url !== 'string' || !sender.tab.url.startsWith(extensionOrigin)
+    ) return false;
+    if (external) {
+      return sender.id === undefined && sender.frameId > 0 &&
+        typeof sender.url === 'string' && /^https?:\/\//.test(sender.url);
+    }
+    return sender.id === chrome.runtime.id && sender.frameId === 0 &&
+      sender.url === sender.tab.url;
+  };
+  const senderLookups = new Map();
+  const normalizedSender = (sender, external) => {
+    const key = JSON.stringify([external, sender.documentId, sender.tab.id, sender.url, sender.tab.url]);
+    if (!senderLookups.has(key)) {
+      const lookup = (async () => {
+        const filter = external ? { tabIds: [sender.tab.id] } : { documentIds: [sender.documentId] };
+        let context;
+        // A newly opened panel can speak before the browser has learned its
+        // Chromium tab ID. Retry only that explicit pending state, at most
+        // ten times over 500 ms; a mismatch or closed document fails closed.
+        for (let attempt = 0; attempt <= 10; attempt++) {
+          const native = await nativeContexts(filter);
+          const present = native.some((context) =>
+            context.tabId === sender.tab.id && context.frameId === 0 &&
+            context.documentUrl === sender.tab.url &&
+            (external || context.documentId === sender.documentId),
+          );
+          if (!present) return sender;
+          context = await call('runtime.senderContext', [{
+            documentId: sender.documentId, tabId: sender.tab.id,
+            url: sender.url, topLevelUrl: sender.tab.url,
+          }]);
+          if (context?.pending !== true) break;
+          if (attempt === 10) return sender;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        if (!['SIDE_PANEL', 'POPUP'].includes(context?.contextType)) return sender;
+        const normalized = { ...sender };
+        delete normalized.tab;
+        return normalized;
+      })().catch(() => sender);
+      senderLookups.set(key, lookup);
+      lookup.finally(() => senderLookups.delete(key));
+    }
+    return senderLookups.get(key);
+  };
+
+  // Keep the native registration for each listener. Making every listener async
+  // would let an unrelated Promise<undefined> win the response race. Only the
+  // sender lookup needs a keepalive; a listener that declines to respond must
+  // not manufacture a response, and a literal true still keeps its callback.
+  const reportListenerError = (error) => console.error('Extension listener failed:', error);
+  const messageEvent = (native, external, skip) => {
+    if (!native) return;
+    const wrapped = new WeakMap();
+    const wrap = (listener) => {
+      if (typeof listener !== 'function') return listener;
+      if (!wrapped.has(listener)) {
+        wrapped.set(listener, (message, sender, respond) => {
+          if (skip?.(message, sender)) return undefined;
+          if (!candidateSender(sender, external)) return listener(message, sender, respond);
+          normalizedSender(sender, external).then((normalized) => {
+            let synchronous = true;
+            let asynchronous = false;
+            const reply = (...args) => {
+              if (synchronous || asynchronous) respond(...args);
+            };
+            try {
+              const result = listener(message, normalized, reply);
+              asynchronous = result === true;
+              if (result && typeof result.then === 'function') {
+                asynchronous = true;
+                Promise.resolve(result).then(reply, reportListenerError);
+              }
+            } catch (error) {
+              reportListenerError(error);
+            } finally {
+              synchronous = false;
+            }
+          });
+          return true;
+        });
+      }
+      return wrapped.get(listener);
+    };
+    return {
+      addListener: (listener) => native.addListener(wrap(listener)),
+      removeListener: (listener) => native.removeListener(wrap(listener)),
+      hasListener: (listener) => native.hasListener(wrap(listener)),
+      hasListeners: () => native.hasListeners(),
+    };
+  };
+
+  // Port messages can arrive while its sender is being checked. Buffer them
+  // until the extension has received onConnect and attached its listeners.
+  const connectEvent = (native, external) => {
+    if (!native) return;
+    const wrapped = new WeakMap();
+    const ports = new WeakMap();
+    const prepare = (port) => {
+      if (ports.has(port)) return ports.get(port);
+      let sender = port.sender;
+      let ready = false;
+      let closed = false;
+      let flushScheduled = false;
+      const queued = [];
+      const localEvent = () => {
+        const listeners = new Set();
+        return {
+          addListener: (listener) => listeners.add(listener),
+          removeListener: (listener) => listeners.delete(listener),
+          hasListener: (listener) => listeners.has(listener),
+          hasListeners: () => listeners.size > 0,
+          emit: (...args) => {
+            for (const listener of [...listeners]) {
+              try { listener(...args); } catch (error) { reportListenerError(error); }
+            }
+          },
+        };
+      };
+      const messages = localEvent();
+      const disconnected = localEvent();
+      const publicEvent = ({ emit, ...event }) => event;
+      const cleanup = () => {
+        port.onMessage.removeListener(onMessage);
+        port.onDisconnect.removeListener(onDisconnect);
+      };
+      const exposed = {
+        get name() { return port.name; },
+        get sender() { return sender; },
+        onMessage: publicEvent(messages),
+        onDisconnect: publicEvent(disconnected),
+        postMessage: (...args) => port.postMessage(...args),
+        disconnect: () => {
+          closed = true;
+          queued.length = 0;
+          cleanup();
+          return port.disconnect();
+        },
+      };
+      const deliver = (entry) => {
+        if (closed) return;
+        if (entry.kind === 'message') {
+          messages.emit(entry.message, exposed);
+        } else {
+          // lastError exists only during the native disconnect callback.
+          const previous = chrome.runtime.lastError;
+          if (entry.error) define(chrome.runtime, 'lastError', entry.error);
+          try {
+            disconnected.emit(exposed);
+          } finally {
+            if (entry.error) {
+              if (previous) define(chrome.runtime, 'lastError', previous);
+              else delete chrome.runtime.lastError;
+            }
+            closed = true;
+            cleanup();
+          }
+        }
+      };
+      const receive = (entry) => ready ? deliver(entry) : queued.push(entry);
+      const onMessage = (message) => receive({ kind: 'message', message });
+      const onDisconnect = () => receive({
+        kind: 'disconnect',
+        error: chrome.runtime.lastError ? { message: chrome.runtime.lastError.message } : null,
+      });
+      port.onMessage.addListener(onMessage);
+      port.onDisconnect.addListener(onDisconnect);
+      const prepared = {
+        promise: normalizedSender(sender, external).then((normalized) => {
+          sender = normalized;
+          return exposed;
+        }),
+        flush: () => {
+          if (flushScheduled) return;
+          flushScheduled = true;
+          setTimeout(() => {
+            ready = true;
+            for (const entry of queued.splice(0)) deliver(entry);
+          }, 0);
+        },
+      };
+      ports.set(port, prepared);
+      return prepared;
+    };
+    const wrap = (listener) => {
+      if (typeof listener !== 'function') return listener;
+      if (!wrapped.has(listener)) {
+        wrapped.set(listener, (port) => {
+          if (!candidateSender(port.sender, external)) return listener(port);
+          const prepared = prepare(port);
+          prepared.promise.then((exposed) => {
+            try { listener(exposed); } catch (error) { reportListenerError(error); }
+            finally { prepared.flush(); }
+          });
+        });
+      }
+      return wrapped.get(listener);
+    };
+    return {
+      addListener: (listener) => native.addListener(wrap(listener)),
+      removeListener: (listener) => native.removeListener(wrap(listener)),
+      hasListener: (listener) => native.hasListener(wrap(listener)),
+      hasListeners: () => native.hasListeners(),
+    };
+  };
+
   // Events arrive as runtime messages, because those wake a sleeping service
   // worker. The extension's own listeners must not see them. Its content
   // scripts can send it messages too, and wallets pass on what pages post, so
@@ -179,21 +396,13 @@
     if (!isEvent(message, sender)) return;
     for (const listener of events.get(message.name)?.listeners ?? []) listener(...message.args);
   });
-  const filtered = new WeakMap();
-  const filter = (listener) => {
-    if (!filtered.has(listener)) {
-      filtered.set(listener, (message, sender, respond) =>
-        isEvent(message, sender) ? undefined : listener(message, sender, respond),
-      );
-    }
-    return filtered.get(listener);
-  };
-  define(chrome.runtime, 'onMessage', {
-    addListener: (listener) => onMessage.addListener(filter(listener)),
-    removeListener: (listener) => onMessage.removeListener(filter(listener)),
-    hasListener: (listener) => onMessage.hasListener(filter(listener)),
-    hasListeners: () => onMessage.hasListeners(),
-  });
+  define(chrome.runtime, 'onMessage', messageEvent(onMessage, false, isEvent));
+  if (chrome.runtime.onMessageExternal) {
+    define(chrome.runtime, 'onMessageExternal', messageEvent(chrome.runtime.onMessageExternal, true));
+  }
+  for (const [name, external] of [['onConnect', false], ['onConnectExternal', true]]) {
+    if (chrome.runtime[name]) define(chrome.runtime, name, connectEvent(chrome.runtime[name], external));
+  }
 
   const manifest = chrome.runtime.getManifest();
 
@@ -227,6 +436,7 @@
       return (
         (info.active === undefined || tab.active === info.active) &&
         (info.pinned === undefined || tab.pinned === info.pinned) &&
+        (info.groupId === undefined || tab.groupId === info.groupId) &&
         (info.audible === undefined || tab.audible === info.audible) &&
         (info.muted === undefined || tab.mutedInfo.muted === info.muted) &&
         (info.status === undefined || tab.status === info.status) &&
@@ -249,7 +459,7 @@
     return tab.id;
   };
 
-  const { tabs, windows, action, sidePanel, identity, contextMenus, commands } = chrome;
+  const { tabs, tabGroups, windows, action, sidePanel, identity, contextMenus, commands } = chrome;
 
   // The tab this page is in, if it is in one the browser lists. A popup, a
   // side panel and the service worker are not.
@@ -268,6 +478,8 @@
     });
     api(tabs, 'getCurrent', async () => ownTab(await state()));
     api(tabs, 'create', (properties = {}) => call('tabs.create', [properties]));
+    api(tabs, 'group', (options = {}) => call('tabs.group', [options]));
+    api(tabs, 'ungroup', (ids) => call('tabs.ungroup', [[ids].flat()]));
     api(tabs, 'duplicate', async (id) => {
       const tab = (await state()).tabs.find((tab) => tab.id === id);
       if (!tab) throw new Error(`No tab with id: ${id}.`);
@@ -293,6 +505,16 @@
     event(tabs, 'onCreated', 'tabs.onCreated');
     event(tabs, 'onRemoved', 'tabs.onRemoved');
     event(tabs, 'onUpdated', 'tabs.onUpdated');
+  }
+
+  if (tabGroups) {
+    api(tabGroups, 'get', (id) => call('tabGroups.get', [id]));
+    api(tabGroups, 'query', (info = {}) => call('tabGroups.query', [info]));
+    api(tabGroups, 'update', (id, properties = {}) => call('tabGroups.update', [id, properties]));
+    api(tabGroups, 'move', (id, properties = {}) => call('tabGroups.move', [id, properties]));
+    for (const name of ['onCreated', 'onUpdated', 'onRemoved', 'onMoved']) {
+      event(tabGroups, name, `tabGroups.${name}`);
+    }
   }
 
   if (windows) {
@@ -414,16 +636,32 @@
     );
   }
 
-  const nativeContexts = chrome.runtime.getContexts?.bind(chrome.runtime);
   if (nativeContexts) {
-    // Chromium takes a popup or panel here for an ordinary tab.
+    // A normal extension tab can have the same URL as a panel. Match the
+    // browser-owned view by its native tab ID as well, retain Chromium's
+    // document identity, then apply the filter to the corrected context.
     api(chrome.runtime, 'getContexts', async (filter = {}) => {
       const known = await call('runtime.contexts', []);
-      const pages = new Set(known.map((context) => context.documentUrl));
-      const wanted = (context) =>
-        !filter.contextTypes || filter.contextTypes.includes(context.contextType);
-      const native = await nativeContexts(filter);
-      return [...native.filter((context) => !pages.has(context.documentUrl)), ...known.filter(wanted)];
+      const native = await nativeContexts({});
+      const contexts = native.map((context) => {
+        const own = known.find((entry) =>
+          entry.nativeTabId === context.tabId && entry.documentUrl === context.documentUrl &&
+          context.frameId === 0,
+        );
+        return own
+          ? { ...context, contextType: own.contextType, tabId: -1, windowId: own.windowId }
+          : context;
+      });
+      const fields = {
+        contextIds: 'contextId', contextTypes: 'contextType', documentIds: 'documentId',
+        documentOrigins: 'documentOrigin', documentUrls: 'documentUrl', frameIds: 'frameId',
+        tabIds: 'tabId', windowIds: 'windowId',
+      };
+      return contexts.filter((context) =>
+        Object.entries(fields).every(([key, field]) =>
+          filter[key] === undefined || filter[key].includes(context[field]),
+        ) && (filter.incognito === undefined || context.incognito === filter.incognito),
+      );
     });
   }
 

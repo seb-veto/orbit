@@ -10,6 +10,7 @@
 
 pub mod access;
 pub mod commands;
+pub mod groups;
 mod crx;
 pub mod identity;
 pub mod menus;
