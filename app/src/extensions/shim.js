@@ -574,15 +574,27 @@
   }
 
   if (sidePanel) {
-    api(sidePanel, 'open', (options = {}) => call('sidePanel.open', [options]));
+    // Extensions can call setOptions and open consecutively without awaiting.
+    // Native validation is asynchronous, so keep configuration forwards ordered
+    // and finish them before open reaches the browser. Each caller keeps its
+    // own error; a rejected update must not block later operations.
+    let panelConfiguration = Promise.resolve();
+    const configurePanel = (update) => {
+      const result = panelConfiguration.then(update);
+      panelConfiguration = result.catch(() => {});
+      return result;
+    };
+    api(sidePanel, 'open', (options = {}) =>
+      panelConfiguration.then(() => call('sidePanel.open', [options])),
+    );
     api(sidePanel, 'close', () => call('sidePanel.close', []));
     // Chromium holds these too and gives them back, but never acts on them.
     for (const name of ['setOptions', 'setPanelBehavior']) {
       const native = sidePanel[name]?.bind(sidePanel);
-      api(sidePanel, name, async (options = {}) => {
+      api(sidePanel, name, (options = {}) => configurePanel(async () => {
         await native?.(options);
         await call(`sidePanel.${name}`, [options]);
-      });
+      }));
     }
     event(sidePanel, 'onOpened', 'sidePanel.onOpened');
     event(sidePanel, 'onClosed', 'sidePanel.onClosed');

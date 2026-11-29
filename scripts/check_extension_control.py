@@ -148,7 +148,6 @@ def write_fixture(folder, site):
         "host_permissions": ["http://127.0.0.1/*"],
         "externally_connectable": {"matches": ["http://127.0.0.1/*"]},
         "background": {"service_worker": "control-worker.js"},
-        "side_panel": {"default_path": "panel.html"},
         "action": {"default_title": FIXTURE_NAME},
     }
     (folder / "manifest.json").write_text(json.dumps(manifest))
@@ -315,11 +314,28 @@ def run_controls(ctx, site, checks, main_url=None):
     require(main_tab, "The local fixture is not the active main tab")
     main_id = main_tab["id"]
     window_id = main_tab["windowId"]
-    worker.eval("chrome.sidePanel.open({windowId:" + str(window_id) + "})", await_promise=True, gesture=True)
-    panel_target = wait_target(ctx, lambda t: t.get("url") == panel_url, "side panel")
-    panel = ctx.attach(panel_target)
-    require(smoke.wait_until(lambda: panel.peek("typeof window.controlPortProbe") == "function", 10),
-            "The panel fixture script did not start")
+    panel_target = panel = None
+    def open_tab_panel():
+        nonlocal panel_target, panel
+        # Claude configures a tab-specific path and immediately opens it. There
+        # is deliberately no manifest default and no await between these calls.
+        launched = worker.eval("""(async()=>{
+          if (chrome.runtime.getManifest().side_panel?.default_path) {
+            throw new Error('A manifest default would hide the panel ordering race');
+          }
+          const tabId = MAIN_ID;
+          const configured = chrome.sidePanel.setOptions({tabId,path:'panel.html',enabled:true});
+          const opened = chrome.sidePanel.open({tabId});
+          await Promise.all([configured, opened]);
+          return {tabId,path:'panel.html',manifestDefault:false,awaitBetweenCalls:false};
+        })()""".replace("MAIN_ID", str(main_id)), await_promise=True, gesture=True)
+        panel_target = wait_target(ctx, lambda t: t.get("url") == panel_url, "tab-specific side panel")
+        panel = ctx.attach(panel_target)
+        require(smoke.wait_until(lambda: panel.peek("typeof window.controlPortProbe") == "function", 10),
+                "The tab-specific panel fixture script did not start")
+        return launched
+    if not checks.run("tab-specific-unawaited-sidepanel-launch", open_tab_panel):
+        return
 
     def internal(page, asynchronous=False):
         kind = "CONTROL_ASYNC_PROBE" if asynchronous else "CONTROL_INTERNAL_PROBE"

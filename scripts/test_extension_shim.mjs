@@ -43,6 +43,8 @@ function harness({
   lookupGate = null,
   bridgeError = null,
   pendingLookups = 0,
+  sidePanel = null,
+  bridgeReply = null,
   globals = {},
 } = {}) {
   const calls = [];
@@ -87,13 +89,14 @@ function harness({
                 item.nativeTabId === request.tabId && item.documentUrl === request.topLevelUrl,
               ) ?? null;
             }
-          } else throw new Error('Unexpected method ' + message.method);
+          } else if (bridgeReply) value = await bridgeReply(message.method, message.args);
+          else throw new Error('Unexpected method ' + message.method);
         } catch (caught) { error = caught.message; }
         this.onmessage?.({ data: { kind: 'reply', id: message.id, value, error } });
       });
     }
   }
-  const chrome = { runtime };
+  const chrome = { runtime, ...(sidePanel ? { sidePanel } : {}) };
   vm.runInNewContext(source, {
     chrome, BroadcastChannel: Channel, crypto: { randomUUID },
     setTimeout, clearTimeout,
@@ -444,4 +447,101 @@ test('a document replaced during pending lookup cannot inherit panel privileges'
   const seen = await received;
   assert.equal(seen, original);
   assert.equal(h.calls.length, 1, 'stop before another bridge call once native identity is gone');
+});
+
+
+test('side panel open waits for preceding native validation and browser configuration', async () => {
+  let finishNative;
+  let finishForward;
+  const nativeGate = new Promise((resolve) => { finishNative = resolve; });
+  const forwardGate = new Promise((resolve) => { finishForward = resolve; });
+  const options = { tabId: 21, path: 'panel.html?tabId=21', enabled: true };
+  let nativeStarted = false;
+  let nativeValidated = false;
+  let configured = false;
+  const h = harness({
+    sidePanel: {
+      async setOptions(value) {
+        assert.equal(this, h.chrome.sidePanel);
+        assert.deepEqual(value, options);
+        nativeStarted = true;
+        await nativeGate;
+        nativeValidated = true;
+      },
+    },
+    async bridgeReply(method, args) {
+      if (method === 'sidePanel.setOptions') {
+        assert.equal(nativeValidated, true, 'native validation must succeed before forwarding');
+        assert.deepEqual(plain(args), [options]);
+        await forwardGate;
+        configured = true;
+        return null;
+      }
+      assert.equal(method, 'sidePanel.open');
+      assert.equal(configured, true, 'the browser must know the path before opening');
+      assert.deepEqual(plain(args), [{ tabId: 21 }]);
+      return 'opened';
+    },
+  });
+  // Claude invokes these consecutively without awaiting setOptions.
+  const setting = h.chrome.sidePanel.setOptions(options);
+  const opening = h.chrome.sidePanel.open({ tabId: 21 });
+  opening.catch(() => {});
+  try {
+    await tick();
+    assert.equal(nativeStarted, true);
+    assert.deepEqual(h.calls, [], 'open must not overtake pending native validation');
+    finishNative();
+    await tick();
+    assert.deepEqual(h.calls.map((call) => call.method), ['sidePanel.setOptions'],
+      'open must also wait for the browser to accept configuration');
+    finishForward();
+    await setting;
+    assert.equal(await opening, 'opened');
+    assert.deepEqual(h.calls.map((call) => call.method), ['sidePanel.setOptions', 'sidePanel.open']);
+  } finally {
+    finishNative();
+    finishForward();
+    await Promise.allSettled([setting, opening]);
+  }
+});
+
+test('side panel configuration errors reach callers without poisoning later requests', async () => {
+  const nativeError = new Error('native validation failed');
+  const nativePaths = [];
+  let path;
+  const h = harness({
+    sidePanel: {
+      async setOptions(options) {
+        nativePaths.push(options.path);
+        if (options.path === 'native-invalid.html') throw nativeError;
+      },
+    },
+    async bridgeReply(method, args) {
+      if (method === 'sidePanel.setOptions') {
+        if (args[0].path === 'bridge-invalid.html') throw new Error('browser rejected configuration');
+        path = args[0].path;
+        return null;
+      }
+      assert.equal(method, 'sidePanel.open');
+      assert.equal(path, 'valid.html');
+      return 'opened';
+    },
+  });
+  const nativeFailure = h.chrome.sidePanel.setOptions({ tabId: 21, path: 'native-invalid.html' });
+  const bridgeFailure = h.chrome.sidePanel.setOptions({ tabId: 21, path: 'bridge-invalid.html' });
+  const success = h.chrome.sidePanel.setOptions({ tabId: 21, path: 'valid.html' });
+  const opening = h.chrome.sidePanel.open({ tabId: 21 });
+  await Promise.all([
+    assert.rejects(nativeFailure, (error) => error === nativeError),
+    assert.rejects(bridgeFailure, /browser rejected configuration/),
+    success,
+    opening.then((value) => assert.equal(value, 'opened')),
+  ]);
+  assert.deepEqual(nativePaths, ['native-invalid.html', 'bridge-invalid.html', 'valid.html']);
+  assert.deepEqual(h.calls.map((call) => [call.method, call.args[0]?.path]), [
+    ['sidePanel.setOptions', 'bridge-invalid.html'],
+    ['sidePanel.setOptions', 'valid.html'],
+    ['sidePanel.open', undefined],
+  ]);
 });
