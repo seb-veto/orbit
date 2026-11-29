@@ -31,6 +31,11 @@ keeps a copy per version, see [Crash reports](#crash-reports).
 This needs an Apple Developer Program membership, which is the part that cannot
 be done for you.
 
+A Developer ID signature is also what lets 1Password's desktop app accept Rings
+as a custom browser (Settings, Browser, Add Browser). It refuses an ad-hoc build
+with "signed in an unsupported way or may be missing a required identifier",
+and wants the signed app in `/Applications`.
+
 1. Enroll at <https://developer.apple.com/programs/>. See [Passkeys](#passkeys)
    before choosing individual or organization.
 2. Install Xcode and select it with `xcode-select`.

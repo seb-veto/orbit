@@ -37,8 +37,7 @@ pub const HELPER: &str = "orbit-browser_helper";
 /// sits beside the main executable, in `Contents/MacOS`.
 pub const AGENT_CLI: &str = "orbit";
 pub const APP_NAME: &str = "Rings";
-// PLACEHOLDER: Seb picks the bundle identifier
-pub const IDENTIFIER: &str = "com.example.rings-placeholder";
+pub const IDENTIFIER: &str = "com.tryveto.rings";
 /// The workspace version, which the app shares.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
