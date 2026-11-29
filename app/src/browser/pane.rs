@@ -13,12 +13,11 @@
 //! Rings never reads, scripts or types into the pane's page. Its open state,
 //! width and address are kept in the preferences, one for every window.
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::time::Duration;
 
 use gpui::{
-    canvas, div, prelude::*, px, rgba, AnyElement, Bounds, Context, CursorStyle, Entity,
-    FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role, SharedString,
-    Stateful, Task, Window,
+    div, prelude::*, px, rgba, AnyElement, Context, CursorStyle, Entity, FocusHandle, Focusable,
+    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role, SharedString, Stateful, Task, Window,
 };
 use gpui_cef::Webview;
 
@@ -35,10 +34,8 @@ const TOOLBAR_HEIGHT: f32 = 36.;
 /// Narrower than this, the address folds into a button and the pill shows
 /// its icon alone.
 const NARROW: f32 = 300.;
-/// The pill's height, and how far it sits in from the page's corner while
-/// the pane is closed.
+/// The pill's height.
 const PILL_HEIGHT: f32 = 28.;
-const PILL_INSET: f32 = 8.;
 /// How long the pane's page has to stay on an address before it is saved:
 /// a sign-in passes through a few on its way.
 const SAVE_URL_AFTER: Duration = Duration::from_millis(800);
@@ -65,9 +62,6 @@ pub(super) struct Pane {
     /// with the address it waits on.
     saved_url: String,
     saving: Option<(String, Task<()>)>,
-    /// Where the pill was drawn over the page while the pane is closed, a
-    /// frame ago: the page's hole follows it.
-    pill: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The shortcut that opens and closes the pane, as the menus write it.
     keys: SharedString,
 }
@@ -145,7 +139,6 @@ impl BrowserWindow {
             hidden: !open,
             saved_url: url.clone(),
             saving: None,
-            pill: Rc::default(),
             keys: SharedString::default(),
         });
         let webview = self.build_webview(id, &url, None, !open, window, cx);
@@ -741,46 +734,29 @@ impl BrowserWindow {
         }
     }
 
-    /// While the pane is closed: the pill at the tab page's top right,
-    /// inset, over a hole of its own in the page. Drawn inside the page's
-    /// box, which places it.
-    pub(super) fn render_closed_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// While the pane is closed: a button that brings it out, in the strip
+    /// at the top of the sidebar, beside back, forward and reload. It used
+    /// to float over the page's top right corner, where it hid whatever the
+    /// page keeps there (a close button, a menu); nothing of Rings's sits
+    /// on the page now. The shortcut and the menu item still work when the
+    /// sidebar has no room for it.
+    pub(super) fn render_sidebar_pane_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pane = self.pane.as_ref()?;
         if pane.open || self.is_page_fullscreen() || self.onboarding {
             return None;
         }
-        let cell = pane.pill.clone();
-        let locate = canvas(
-            move |bounds: Bounds<Pixels>, window, _| {
-                if cell.get() != Some(bounds) {
-                    cell.set(Some(bounds));
-                    window.request_animation_frame();
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
+        let label = SharedString::from(format!("Show Right Pane ({})", pane.keys));
         Some(
-            div()
-                .absolute()
-                .top(px(PILL_INSET))
-                .right(px(PILL_INSET))
-                .child(self.render_pill(false, false, cx).relative().child(locate))
-                .into_any_element(),
+            self.icon_button(
+                "sidebar-pane-button",
+                "planet",
+                true,
+                cx,
+                |this, window, cx| this.toggle_pane(window, cx),
+            )
+            .aria_label(label)
+            .into_any_element(),
         )
-    }
-
-    /// The hole the closed pill needs in the page, where it was a frame ago.
-    pub(super) fn pill_spot(&self) -> Option<(Bounds<Pixels>, Pixels)> {
-        let pane = self.pane.as_ref()?;
-        if pane.open || self.is_page_fullscreen() || self.onboarding {
-            pane.pill.set(None);
-            return None;
-        }
-        pane.pill.get().map(|place| (place, px(PILL_HEIGHT / 2.)))
     }
 
     /// What the pane's page asks for leave to use, such as the microphone.

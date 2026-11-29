@@ -472,6 +472,26 @@ enum SidebarLayout {
     Fullscreen,
 }
 
+/// Whether the strip at the top of the sidebar has room for the right
+/// pane's button after its own: the sidebar toggle, back, forward and
+/// reload, each 28 wide and 2 apart. The sidebar is padded as
+/// `render_sidebar` pads it, and windowed the strip starts past the traffic
+/// lights. Without room, the button is left out rather than pushed under
+/// them.
+fn titlebar_fits_pane_button(layout: SidebarLayout, sidebar_width: f32, inset: f32) -> bool {
+    let padding = 10.
+        + SIDEBAR_RIGHT_PADDING
+        + (10. - SIDEBAR_RIGHT_PADDING) * inset / FLOATING_SIDEBAR_INSET;
+    let (lights, spacer_gap) = match layout {
+        SidebarLayout::Window => (TRAFFIC_LIGHTS_WIDTH - inset, 0.),
+        // Fullscreen, a spacer between the toggle and the rest is one more
+        // gap.
+        SidebarLayout::Fullscreen => (0., 2.),
+    };
+    let buttons = 5. * 28. + 4. * 2. + spacer_gap;
+    sidebar_width - padding - lights >= buttons
+}
+
 /// A tab that was taken out of the sidebar, and where it was, so that Cmd-Z
 /// can put it back there.
 struct ClosedTab {
@@ -3381,7 +3401,8 @@ impl BrowserWindow {
     ///
     /// Windowed, it leaves room for the traffic lights and keeps every button
     /// on the right. Fullscreen has no traffic lights, so the sidebar toggle
-    /// takes their place on the left.
+    /// takes their place on the left. While the right pane is closed, the
+    /// button that brings it out comes last, if there is room for it.
     fn render_titlebar(&self, layout: SidebarLayout, cx: &mut Context<Self>) -> impl IntoElement {
         let strip = div()
             .flex()
@@ -3392,16 +3413,21 @@ impl BrowserWindow {
             // on the traffic lights.
             .h(px(TITLEBAR_HEIGHT - 2. * self.sidebar_inset))
             .on_mouse_down(MouseButton::Left, window_drag_handle);
+        let pane_button = self.render_sidebar_pane_button(cx).filter(|_| {
+            titlebar_fits_pane_button(layout, self.visible_sidebar_width, self.sidebar_inset)
+        });
         match layout {
             SidebarLayout::Fullscreen => strip
                 .child(self.render_sidebar_toggle(cx))
                 .child(div().flex_1())
-                .child(self.render_nav_buttons(cx)),
+                .child(self.render_nav_buttons(cx))
+                .children(pane_button),
             SidebarLayout::Window => strip
                 .justify_end()
                 .pl(px(TRAFFIC_LIGHTS_WIDTH - self.sidebar_inset))
                 .child(self.render_sidebar_toggle(cx))
-                .child(self.render_nav_buttons(cx)),
+                .child(self.render_nav_buttons(cx))
+                .children(pane_button),
         }
     }
 
@@ -4934,8 +4960,6 @@ impl BrowserWindow {
         spots.extend(in_hand);
         spots.extend(sidebar_hole);
         spots.extend(notice_holes.iter().map(|hole| (*hole, px(notice::RADIUS))));
-        // And one under the Rings pill, while the pane is closed.
-        spots.extend(self.pill_spot().and_then(clear_of_sidebar));
         let page = match (self.render_crash_card(cx), self.active_webview()) {
             (Some(card), _) => card,
             (None, Some(webview)) => {
@@ -4991,7 +5015,6 @@ impl BrowserWindow {
             true => (None, find_strip),
             false => (find_strip, None),
         };
-        let closed_pill = self.render_closed_pill(cx);
         // Over a windowed page, toasts show in the sidebar footer instead.
         let toast = self
             .toast
@@ -5309,8 +5332,7 @@ impl BrowserWindow {
                                         notices,
                                         &notice_holes,
                                         window,
-                                    ))
-                                    .children(closed_pill);
+                                    ));
                                 // Beside the right pane, the tab's find
                                 // strip is over the tab's page alone.
                                 match left_find_strip {
@@ -5424,5 +5446,33 @@ mod tests {
         assert_eq!(custom_icon("svg:../x.svg"), None);
         assert_eq!(custom_icon("home"), None);
         assert!(!is_symbol("svg-color:0a1b.svg"));
+    }
+
+    #[test]
+    fn the_right_panes_button_joins_the_sidebar_strip_only_with_room_for_it() {
+        // At the sidebar's own width it fits, kept open or floating.
+        assert!(titlebar_fits_pane_button(
+            SidebarLayout::Window,
+            SIDEBAR_WIDTH,
+            0.
+        ));
+        assert!(titlebar_fits_pane_button(
+            SidebarLayout::Window,
+            SIDEBAR_WIDTH,
+            FLOATING_SIDEBAR_INSET
+        ));
+        // At its narrowest it would push the buttons under the traffic
+        // lights, so it stays out.
+        assert!(!titlebar_fits_pane_button(
+            SidebarLayout::Window,
+            SIDEBAR_MIN_WIDTH,
+            0.
+        ));
+        // Fullscreen has no traffic lights: room at any width.
+        assert!(titlebar_fits_pane_button(
+            SidebarLayout::Fullscreen,
+            SIDEBAR_MIN_WIDTH,
+            0.
+        ));
     }
 }
