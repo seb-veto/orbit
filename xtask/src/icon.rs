@@ -1,5 +1,5 @@
 //! The app icon. An .icns is generated from the first of the app's own icons
-//! (`app/assets/app-icons/mono.svg`, the one `app_icon.rs` calls the default)
+//! (`app/assets/app-icons/rings.svg`, the one `app_icon.rs` calls the default)
 //! with macOS's own tools, so no binary has to live in the repository.
 
 use std::{
@@ -52,10 +52,10 @@ fn run(command: &mut Command) -> anyhow::Result<()> {
 /// Returns the directory to hand cef-rs as resources: it wants the icon at
 /// `mac/<executable>.icns` there, and sets `CFBundleIconFile` when it is.
 pub fn build(target: &Path) -> anyhow::Result<PathBuf> {
-    let svg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/assets/app-icons/mono.svg");
+    let svg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/assets/app-icons/rings.svg");
     let work = target.join("icon");
     let _ = fs::remove_dir_all(&work);
-    let iconset = work.join("Orbit.iconset");
+    let iconset = work.join("Rings.iconset");
     fs::create_dir_all(&iconset)?;
     let resources = work.join("resources");
     fs::create_dir_all(resources.join("mac"))?;
